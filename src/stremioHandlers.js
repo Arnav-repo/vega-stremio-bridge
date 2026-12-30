@@ -4,6 +4,7 @@ const NodeCache = require('node-cache');
 const axios = require('axios');
 const { filterAndFormatStreams } = require('./formatter');
 const { createSignedProxyUrl } = require('./proxy');
+const { enrichStreamsWithProbe } = require('./streamProbe');
 
 const metaCache = new NodeCache({ stdTTL: 60 * 30, checkperiod: 120 }); // 30m
 const catalogCache = new NodeCache({ stdTTL: 60 * 10, checkperiod: 120 }); // 10m
@@ -344,7 +345,7 @@ async function handleMeta(loader, type, id) {
   }
 }
 
-async function resolveStreamsFromLink(loader, providerValue, providerName, link, type, titleHint = '') {
+async function resolveStreamsFromLink(loader, providerValue, providerName, link, type, titleHint = '', qualityHint = '') {
   const streamMod = await loader.loadModule(providerValue, 'stream');
   if (typeof streamMod.getStream !== 'function') return [];
   const ctx = loader.createProviderContext(providerValue);
@@ -361,6 +362,7 @@ async function resolveStreamsFromLink(loader, providerValue, providerName, link,
   if (!Array.isArray(res)) return [];
   return res.map((s) => ({
     ...s,
+    quality: s.quality || qualityHint || '',
     providerValue,
     providerName,
     titleHint: titleHint || s.server || '',
@@ -375,13 +377,29 @@ async function collectStreamsForProviderMeta(loader, providerValue, providerName
   const candidateLinks = [];
   if (mediaType === 'series' && season) {
     const seasonEntries = linkList.filter((l) => matchesSeason(l.title, season));
-    const pool = seasonEntries.length > 0 ? seasonEntries : linkList.slice(0, 2);
+    const basePool = seasonEntries.length > 0 ? seasonEntries : linkList;
+    // Prefer distinct qualities so user sees 480p / 720p / 1080p / 4K
+    const seenQ = new Set();
+    const pool = [];
+    for (const entry of basePool) {
+      const qKey = String(entry.quality || (String(entry.title || '').match(/(2160p|4k|1080p|720p|480p|360p)/i) || [])[1] || '').toLowerCase();
+      if (qKey && seenQ.has(qKey)) continue;
+      if (qKey) seenQ.add(qKey);
+      pool.push(entry);
+      if (pool.length >= 4) break;
+    }
 
-    for (const entry of pool.slice(0, 2)) {
+    for (const entry of pool) {
+      const entryHint = `${entry.title || ''}`.trim();
+      const entryQuality = entry.quality || '';
       if (Array.isArray(entry.directLinks) && entry.directLinks.length > 0) {
         const epMatch = entry.directLinks.find((dl) => matchesEpisode(dl.title, episode));
         if (epMatch && epMatch.link) {
-          candidateLinks.push({ link: epMatch.link, hint: `${entry.title || ''} ${epMatch.title || ''}`.trim() });
+          candidateLinks.push({
+            link: epMatch.link,
+            hint: `${entryHint} ${epMatch.title || ''}`.trim(),
+            quality: entryQuality,
+          });
         }
       } else if (entry.episodesLink) {
         try {
@@ -400,7 +418,11 @@ async function collectStreamsForProviderMeta(loader, providerValue, providerName
               epList.find((e) => matchesEpisode(e.title, episode)) ||
               epList[Math.max(0, Number(episode) - 1)];
             if (epMatch && epMatch.link) {
-              candidateLinks.push({ link: epMatch.link, hint: `${entry.title || ''} ${epMatch.title || ''}`.trim() });
+              candidateLinks.push({
+                link: epMatch.link,
+                hint: `${entryHint} ${epMatch.title || ''}`.trim(),
+                quality: entryQuality,
+              });
             }
           }
         } catch {
@@ -409,17 +431,21 @@ async function collectStreamsForProviderMeta(loader, providerValue, providerName
       }
     }
   } else {
-    for (const entry of linkList.slice(0, 3)) {
+    for (const entry of linkList.slice(0, 4)) {
       const firstDirect = Array.isArray(entry.directLinks) && entry.directLinks[0];
       if (firstDirect && firstDirect.link) {
-        candidateLinks.push({ link: firstDirect.link, hint: entry.title || firstDirect.title || '' });
+        candidateLinks.push({
+          link: firstDirect.link,
+          hint: entry.title || firstDirect.title || '',
+          quality: entry.quality || '',
+        });
       }
     }
   }
 
   const resolved = await Promise.allSettled(
-    candidateLinks.slice(0, 3).map((c) =>
-      resolveStreamsFromLink(loader, providerValue, providerName, c.link, mediaType, c.hint)
+    candidateLinks.slice(0, 4).map((c) =>
+      resolveStreamsFromLink(loader, providerValue, providerName, c.link, mediaType, c.hint, c.quality)
     )
   );
   for (const r of resolved) {
@@ -517,7 +543,8 @@ async function handleStream(loader, config, type, id, publicBaseUrl) {
           raw = await collectStreamsForProviderMeta(loader, providerValue, pMeta.displayName, info, info.type || type, 1, 1);
         }
       }
-      return { streams: filterAndFormatStreams(raw, config, { signProxyUrl }) };
+      const enriched = await enrichStreamsWithProbe(raw);
+      return { streams: filterAndFormatStreams(enriched, config, { signProxyUrl }) };
     } catch (err) {
       console.warn(`[Stream:vega] ${providerValue} failed:`, err.message);
       return { streams: [] };
@@ -548,12 +575,13 @@ async function handleStream(loader, config, type, id, publicBaseUrl) {
       )
     );
 
-    rawStreams = [];
+    const collected = [];
     for (const r of results) {
       if (r.status === 'fulfilled' && Array.isArray(r.value)) {
-        rawStreams.push(...r.value);
+        collected.push(...r.value);
       }
     }
+    rawStreams = await enrichStreamsWithProbe(collected);
     if (rawStreams.length > 0) {
       streamCache.set(rawCacheKey, rawStreams);
     }

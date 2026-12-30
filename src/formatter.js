@@ -12,25 +12,40 @@ const QUALITY_RANK = {
 };
 
 const LANG_PATTERNS = [
-  { code: 'hi', label: 'Hindi', re: /\b(hindi|hin|dual\s*audio|multi\s*audio|bollywood)\b/i },
-  { code: 'en', label: 'English', re: /\b(english|eng|dual\s*audio|multi\s*audio)\b/i },
-  { code: 'ta', label: 'Tamil', re: /\b(tamil|tam)\b/i },
-  { code: 'te', label: 'Telugu', re: /\b(telugu|tel)\b/i },
-  { code: 'ml', label: 'Malayalam', re: /\b(malayalam|mal)\b/i },
-  { code: 'kn', label: 'Kannada', re: /\b(kannada|kan)\b/i },
-  { code: 'bn', label: 'Bengali', re: /\b(bengali|ben|bangla)\b/i },
-  { code: 'pa', label: 'Punjabi', re: /\b(punjabi|pun)\b/i },
-  { code: 'ja', label: 'Japanese', re: /\b(japanese|jpn|sub|dub)\b/i },
-  { code: 'ko', label: 'Korean', re: /\b(korean|kor)\b/i },
+  { code: 'hi', label: 'Hindi', re: /(?:^|[\s._\-(\[{/])(hindi|hin|dual[\s._-]*audio|multi[\s._-]*audio|bollywood)(?:$|[\s._\-)\]}])/i },
+  { code: 'en', label: 'English', re: /(?:^|[\s._\-(\[{/])(english|eng|dual[\s._-]*audio|multi[\s._-]*audio)(?:$|[\s._\-)\]}])/i },
+  { code: 'ta', label: 'Tamil', re: /(?:^|[\s._\-(\[{/])(tamil|tam)(?:$|[\s._\-)\]}])/i },
+  { code: 'te', label: 'Telugu', re: /(?:^|[\s._\-(\[{/])(telugu|tel)(?:$|[\s._\-)\]}])/i },
+  { code: 'ml', label: 'Malayalam', re: /(?:^|[\s._\-(\[{/])(malayalam|mal)(?:$|[\s._\-)\]}])/i },
+  { code: 'kn', label: 'Kannada', re: /(?:^|[\s._\-(\[{/])(kannada|kan)(?:$|[\s._\-)\]}])/i },
+  { code: 'bn', label: 'Bengali', re: /(?:^|[\s._\-(\[{/])(bengali|ben|bangla)(?:$|[\s._\-)\]}])/i },
+  { code: 'pa', label: 'Punjabi', re: /(?:^|[\s._\-(\[{/])(punjabi|pun)(?:$|[\s._\-)\]}])/i },
+  { code: 'ja', label: 'Japanese', re: /(?:^|[\s._\-(\[{/])(japanese|jpn|jap)(?:$|[\s._\-)\]}])/i },
+  { code: 'ko', label: 'Korean', re: /(?:^|[\s._\-(\[{/])(korean|kor)(?:$|[\s._\-)\]}])/i },
+];
+
+const TECH_TAG_PATTERNS = [
+  { label: 'HEVC', re: /(?:^|[\s._\-(\[{])(hevc|x265|h\.?265)(?:$|[\s._\-)\]}])/i },
+  { label: 'x264', re: /(?:^|[\s._\-(\[{])(x264|h\.?264|avc)(?:$|[\s._\-)\]}])/i },
+  { label: 'AV1', re: /(?:^|[\s._\-(\[{])av1(?:$|[\s._\-)\]}])/i },
+  { label: '10bit', re: /(?:^|[\s._\-(\[{])10[\s._-]*bit(?:$|[\s._\-)\]}])/i },
+  { label: 'HDR', re: /(?:^|[\s._\-(\[{])(hdr10\+?|hdr)(?:$|[\s._\-)\]}])/i },
+  { label: 'DV', re: /(?:^|[\s._\-(\[{])(dolby[\s._-]*vision|dovi|dv)(?:$|[\s._\-)\]}])/i },
+  { label: 'WEB-DL', re: /(?:^|[\s._\-(\[{])(web[\s._-]*dl|webrip)(?:$|[\s._\-)\]}])/i },
+  { label: 'BluRay', re: /(?:^|[\s._\-(\[{])(blu[\s._-]*ray|bdrip|brrip)(?:$|[\s._\-)\]}])/i },
+  { label: 'DDP5.1', re: /(?:^|[\s._\-(\[{])(ddp\s*5\.1|dd\+?\s*5\.1|eac3)(?:$|[\s._\-)\]}])/i },
+  { label: 'Atmos', re: /(?:^|[\s._\-(\[{])atmos(?:$|[\s._\-)\]}])/i },
+  { label: 'ESub', re: /(?:^|[\s._\-(\[{])(esub|esubs|msub|msubs)(?:$|[\s._\-)\]}])/i },
 ];
 
 function detectQuality(rawText) {
   const text = String(rawText || '');
-  if (/(2160p|\b4k\b|\buhd\b)/i.test(text)) return '2160p';
-  if (/(1080p|\bfhd\b|full\s*hd)/i.test(text)) return '1080p';
-  if (/(720p|\bhd\b)/i.test(text)) return '720p';
-  if (/(480p|\bsd\b)/i.test(text)) return '480p';
-  if (/(360p|240p)/i.test(text)) return '360p';
+  if (/(?:^|[\s._\-(\[{/])(2160p?|4k|uhd)(?:$|[\s._\-)\]}])/i.test(text)) return '2160p';
+  if (/(?:^|[\s._\-(\[{/])(1080p?|fhd|full[\s._-]*hd)(?:$|[\s._\-)\]}])/i.test(text)) return '1080p';
+  if (/(?:^|[\s._\-(\[{/])(720p?)(?:$|[\s._\-)\]}])/i.test(text)) return '720p';
+  if (/(?:^|[\s._\-(\[{/])(480p?|sd)(?:$|[\s._\-)\]}])/i.test(text)) return '480p';
+  if (/(?:^|[\s._\-(\[{/])(360p?|240p?)(?:$|[\s._\-)\]}])/i.test(text)) return '360p';
+  if (/(?:^|[\s._\-(\[{/])hd(?:$|[\s._\-)\]}])/i.test(text)) return '720p';
   return 'unknown';
 }
 
@@ -40,17 +55,18 @@ function detectSizeMb(rawText) {
   if (!match) return 0;
   const val = parseFloat(match[1]);
   if (!Number.isFinite(val)) return 0;
-  return match[2].toLowerCase().startsWith('g') ? Math.round(val * 1024) : Math.round(val);
+  return match[2].toLowerCase().startsWith('g') ? val * 1024 : val;
 }
 
 function formatSize(mb) {
   if (!mb || mb <= 0) return '';
   if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
-  return `${mb} MB`;
+  if (mb >= 100) return `${Math.round(mb)} MB`;
+  return `${mb.toFixed(1)} MB`;
 }
 
 function detectCam(rawText) {
-  return /\b(cam|camrip|hdcam|ts|telesync|hdts|tc|telecine|scr|screener|dvdscr|theater)\b/i.test(
+  return /(?:^|[\s._\-(\[{])(cam|camrip|hdcam|ts|telesync|hdts|tc|telecine|scr|screener|dvdscr|theater)(?:$|[\s._\-)\]}])/i.test(
     String(rawText || '')
   );
 }
@@ -58,30 +74,66 @@ function detectCam(rawText) {
 function detectLanguages(rawText) {
   const text = String(rawText || '');
   const found = [];
+  const seen = new Set();
   for (const l of LANG_PATTERNS) {
-    if (l.re.test(text)) found.push(l);
+    if (!seen.has(l.code) && l.re.test(text)) {
+      seen.add(l.code);
+      found.push(l);
+    }
   }
   return found;
 }
 
+function detectTechTags(rawText) {
+  const text = String(rawText || '');
+  const out = [];
+  for (const t of TECH_TAG_PATTERNS) {
+    if (t.re.test(text)) out.push(t.label);
+  }
+  return out;
+}
+
+function cleanDisplayTitle(rawTitle, filename) {
+  if (filename) {
+    const cleaned = String(filename)
+      .replace(/\.(mkv|mp4|avi|mov|webm|m4v|ts)$/i, '')
+      .replace(/[._]+/g, ' ')
+      .replace(/\s*-\s*(VegaMoviez|Vegamovies|MoviesDrive|HDHub4u|MoviesMod|UHDMovies|KatMovieHD|4kHDHub|MultiMovies|Cinewood|TopMovies|RogMovies).*$/i, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (cleaned.length >= 6) return cleaned;
+  }
+  return String(rawTitle || '').trim();
+}
+
 function enrichStream(item) {
+  const filename = item.filename || '';
   const combined = [
+    filename,
     item.titleHint,
-    item.server,
     item.quality,
     item.tag,
     ...(Array.isArray(item.tags) ? item.tags : []),
+    item.server,
   ]
     .filter(Boolean)
     .join(' ');
 
-  const detectedQuality = item.quality
-    ? detectQuality(String(item.quality).endsWith('p') ? item.quality : `${item.quality}p`)
-    : detectQuality(combined);
-  const quality = detectedQuality === 'unknown' ? detectQuality(combined) : detectedQuality;
-  const sizeMb = detectSizeMb(combined);
+  // Prefer explicit quality from filename/metadata first, avoid generic server word "HD"
+  let quality = 'unknown';
+  if (item.quality) quality = detectQuality(String(item.quality));
+  if (quality === 'unknown' && filename) quality = detectQuality(filename);
+  if (quality === 'unknown' && item.titleHint) quality = detectQuality(item.titleHint);
+  if (quality === 'unknown') quality = detectQuality(combined);
+
+  // Prefer exact byte size from HTTP HEAD / Range probe over regex estimate
+  const probedMb = item.sizeBytes && item.sizeBytes > 0 ? item.sizeBytes / (1024 * 1024) : 0;
+  const sizeMb = probedMb > 0 ? probedMb : detectSizeMb(combined);
+
   const isCam = detectCam(combined);
   const langs = detectLanguages(combined);
+  const techTags = detectTechTags(combined);
+  const displayTitle = cleanDisplayTitle(item.titleHint || item.server || 'Stream', filename);
 
   return {
     ...item,
@@ -92,6 +144,8 @@ function enrichStream(item) {
     isCam,
     langCodes: langs.map((l) => l.code),
     langLabels: langs.map((l) => l.label),
+    techTags,
+    displayTitle,
   };
 }
 
@@ -146,7 +200,6 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
   const preferredLangs = new Set(config.preferredLangs || []);
 
   streams.sort((a, b) => {
-    // Preferred language boost
     if (preferredLangs.size > 0) {
       const aPref = a.langCodes.some((c) => preferredLangs.has(c)) ? 1 : 0;
       const bPref = b.langCodes.some((c) => preferredLangs.has(c)) ? 1 : 0;
@@ -171,7 +224,6 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
       return b.qualityRank - a.qualityRank;
     }
 
-    // Default: quality desc, then size desc, then provider order
     if (a.qualityRank !== b.qualityRank) return b.qualityRank - a.qualityRank;
     if (a.sizeMb !== b.sizeMb) return b.sizeMb - a.sizeMb;
     const pa = providerOrder.has(a.providerValue) ? providerOrder.get(a.providerValue) : 999;
@@ -196,9 +248,12 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
     const tagsList = [
       ...(s.tag ? [s.tag] : []),
       ...(Array.isArray(s.tags) ? s.tags : []),
+      ...s.techTags,
     ]
       .filter(Boolean)
+      .filter((v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i)
       .slice(0, 4);
+
     const typeUpper = String(s.type || 'mp4').toUpperCase();
     const langText = s.langLabels.length > 0 ? `🔊 ${s.langLabels.slice(0, 3).join(' / ')}` : '';
     const sizeText = s.sizeText ? `💾 ${s.sizeText}` : '';
@@ -208,12 +263,12 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
       provider: s.providerName || s.providerValue || 'Vega',
       quality: qualityLabel,
       server: s.server || 'Direct',
-      title: s.titleHint || s.server || 'Stream',
+      title: s.displayTitle || s.titleHint || s.server || 'Stream',
       type: s.type || 'mp4',
       typeUpper,
       size: s.sizeText || '',
       sizeLine: sizeText,
-      sizeSep: s.sizeText ? ` · ${s.sizeText}` : '',
+      sizeSep: s.sizeText ? ` · 💾 ${s.sizeText}` : '',
       langLine: langText,
       langSep: langText ? ` · ${langText}` : '',
       tags: tagsText,
@@ -228,6 +283,8 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
     const behaviorHints = {
       notWebReady: Boolean(hasHeaders && !config.useProxy),
     };
+    if (s.filename) behaviorHints.filename = s.filename;
+    if (s.sizeBytes && s.sizeBytes > 0) behaviorHints.videoSize = s.sizeBytes;
 
     if (config.useProxy && typeof signProxyUrl === 'function') {
       finalUrl = signProxyUrl(s.link, s.headers || {}, s.type || '');
