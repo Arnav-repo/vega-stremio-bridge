@@ -152,10 +152,11 @@ async function buildManifest(loader, config, configToken) {
       if (hiddenSet.has(p.value)) continue;
       if (p.value === 'cncverse' && !config.cncverseUrl) continue;
       const genreOptions = [
-        ...(info.catalog || []).map((c) => c.title),
-        ...(info.genres || []).map((g) => g.title),
+        ...(info.catalog || []),
+        ...(info.genres || []),
       ]
-        .filter(Boolean)
+        .filter((c) => c && c.title && !String(c.filter || '').includes('__setup__'))
+        .map((c) => c.title)
         .filter((v, i, arr) => arr.indexOf(v) === i)
         .slice(0, 25);
 
@@ -233,12 +234,17 @@ async function handleCatalog(loader, type, id, extra, config = null) {
       );
     } else if (typeof postsMod.getPosts === 'function') {
       let filter = '';
+      const info = await loader.getProviderCatalogInfo(providerValue, config);
+      const allFilters = [...(info.catalog || []), ...(info.genres || [])].filter(
+        (item) => item && item.filter !== '__setup__' && !String(item.filter || '').includes('__setup__')
+      );
       if (genre) {
-        const info = await loader.getProviderCatalogInfo(providerValue, config);
-        const match = [...(info.catalog || []), ...(info.genres || [])].find(
+        const match = allFilters.find(
           (item) => String(item.title).toLowerCase() === genre.toLowerCase()
         );
         if (match && match.filter !== undefined) filter = match.filter;
+      } else if (providerValue === 'cncverse' && allFilters.length > 0 && allFilters[0].filter) {
+        filter = allFilters[0].filter;
       }
       posts = await loader.runWithTimeout((signal) =>
         postsMod.getPosts({

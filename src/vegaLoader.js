@@ -377,12 +377,17 @@ class VegaLoader {
         typeof mod.catalog === 'function' ? await mod.catalog({ providerContext: ctx }) : mod.catalog;
       const rawGenres =
         typeof mod.genres === 'function' ? await mod.genres({ providerContext: ctx }) : mod.genres;
+      const catalogList = Array.isArray(rawCatalog) ? rawCatalog : [];
       const info = {
-        catalog: Array.isArray(rawCatalog) ? rawCatalog : [],
+        catalog: catalogList,
         genres: Array.isArray(rawGenres) ? rawGenres : [],
         loadedAt: Date.now(),
       };
-      this.catalogMetaCache.set(cacheKey, info);
+      const isSetupError =
+        catalogList.length === 1 && String(catalogList[0]?.filter || '').includes('__setup__');
+      if (!isSetupError) {
+        this.catalogMetaCache.set(cacheKey, info);
+      }
       return info;
     } catch {
       return { catalog: [{ title: 'Latest', filter: '' }], genres: [], loadedAt: Date.now() };
