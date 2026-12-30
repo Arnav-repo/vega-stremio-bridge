@@ -244,13 +244,6 @@ async function handleUniversalCatalog(uniDef, extra) {
   }
 }
 
-async function providerCacheSuffix(providerValue, config) {
-  if (providerValue === 'cncverse' && config && config.cncverseUrl) {
-    return `:${Buffer.from(config.cncverseUrl).toString('base64url').slice(-12)}`;
-  }
-  return '';
-}
-
 async function buildManifest(loader, config, configToken) {
   await loader.sync();
   const enabledSet = new Set(config.providers || []);
@@ -278,44 +271,17 @@ async function buildManifest(loader, config, configToken) {
           extra,
         });
       }
-
-      // Optionally also include CNCVerse catalog ONLY when connected
-      if (config.showCncCatalog !== false && enabledSet.has('cncverse') && config.cncverseUrl && !hiddenSet.has('cncverse')) {
-        const cncInfo = await loader.getProviderCatalogInfo('cncverse', config);
-        const cncGenres = [
-          ...(cncInfo.catalog || []),
-          ...(cncInfo.genres || []),
-        ]
-          .filter((c) => c && c.title && !String(c.filter || '').includes('__setup__'))
-          .map((c) => c.title)
-          .filter((v, i, arr) => arr.indexOf(v) === i)
-          .slice(0, 25);
-        catalogs.push({
-          type: 'movie',
-          id: 'vega_cncverse',
-          name: 'CNCVerse',
-          extra: [
-            ...(cncGenres.length > 0 ? [{ name: 'genre', options: cncGenres, isRequired: false }] : []),
-            { name: 'search', isRequired: false },
-            { name: 'skip', isRequired: false },
-          ],
-        });
-      }
     } else {
-      // Default per-provider catalog rows (VMovies, MoviesDrive, 4khdHub, HDHub4u, CNCVerse, etc.)
+      // Default per-provider catalog rows (VMovies, MoviesDrive, 4khdHub, HDHub4u, etc.)
       const entries = await Promise.all(
         activeProviders.slice(0, 18).map(async (p) => {
-          if (p.value === 'cncverse' && !config.cncverseUrl) {
-            return { p, info: { catalog: [], genres: [] } };
-          }
-          const info = await loader.getProviderCatalogInfo(p.value, config);
+          const info = await loader.getProviderCatalogInfo(p.value);
           return { p, info };
         })
       );
 
       for (const { p, info } of entries) {
         if (hiddenSet.has(p.value)) continue;
-        if (p.value === 'cncverse' && !config.cncverseUrl) continue;
         const genreOptions = [
           ...(info.catalog || []),
           ...(info.genres || []),
@@ -344,7 +310,7 @@ async function buildManifest(loader, config, configToken) {
     id: configToken
       ? `org.vegabridge.${configToken.slice(0, 16).replace(/[^a-zA-Z0-9]/g, '')}`
       : 'org.vegabridge.default',
-    version: '1.2.0',
+    version: '1.2.1',
     name: `Vega Bridge${profileTag}`,
     description: `${activeProviders.length} active Vega providers bridged for Stremio & Nuvio (auto-syncing from ${loader.repo})`,
     logo: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png',
@@ -375,24 +341,20 @@ async function handleCatalog(loader, type, id, extra, config = null) {
   if (!loader.getProviderMeta(providerValue)) {
     return { metas: [] };
   }
-  if (providerValue === 'cncverse' && !(config && config.cncverseUrl)) {
-    return { metas: [] };
-  }
 
   const search = extra.search ? String(extra.search).trim() : '';
   const genre = extra.genre ? String(extra.genre).trim() : '';
   const skip = parseInt(extra.skip || '0', 10) || 0;
   const page = Math.floor(skip / 20) + 1;
 
-  const cacheKey = `${providerValue}${await providerCacheSuffix(providerValue, config)}:${type}:${search}:${genre}:${page}`;
+  const cacheKey = `${providerValue}:${type}:${search}:${genre}:${page}`;
   const cached = catalogCache.get(cacheKey);
   if (cached) return cached;
 
   const start = Date.now();
-  const timeoutMs = providerValue === 'cncverse' ? 35000 : 12000;
   try {
     const postsMod = await loader.loadModule(providerValue, 'posts');
-    const ctx = loader.createProviderContext(providerValue, config);
+    const ctx = loader.createProviderContext(providerValue);
     let posts = [];
 
     if (search && typeof postsMod.getSearchPosts === 'function') {
@@ -405,11 +367,11 @@ async function handleCatalog(loader, type, id, extra, config = null) {
             signal,
             providerContext: ctx,
           }),
-        timeoutMs
+        12000
       );
     } else if (typeof postsMod.getPosts === 'function') {
       let filter = '';
-      const info = await loader.getProviderCatalogInfo(providerValue, config);
+      const info = await loader.getProviderCatalogInfo(providerValue);
       const allFilters = [...(info.catalog || []), ...(info.genres || [])].filter(
         (item) => item && !String(item.filter || '').includes('__setup__')
       );
@@ -418,9 +380,6 @@ async function handleCatalog(loader, type, id, extra, config = null) {
           (item) => String(item.title).toLowerCase() === genre.toLowerCase()
         );
         if (match && match.filter !== undefined) filter = match.filter;
-      } else if (providerValue === 'cncverse' && allFilters.length > 0 && allFilters[0].filter) {
-        // CNCVerse requires a non-empty filter (type|id); default to its first real catalog
-        filter = allFilters[0].filter;
       }
       posts = await loader.runWithTimeout(
         (signal) =>
@@ -431,7 +390,7 @@ async function handleCatalog(loader, type, id, extra, config = null) {
             signal,
             providerContext: ctx,
           }),
-        timeoutMs
+        12000
       );
     }
 
@@ -464,14 +423,14 @@ async function handleCatalog(loader, type, id, extra, config = null) {
   }
 }
 
-async function getProviderMeta(loader, providerValue, link, config = null) {
-  const cacheKey = `${providerValue}${await providerCacheSuffix(providerValue, config)}:${link}`;
+async function getProviderMeta(loader, providerValue, link) {
+  const cacheKey = `${providerValue}:${link}`;
   const cached = metaCache.get(cacheKey);
   if (cached) return cached;
 
   const metaMod = await loader.loadModule(providerValue, 'meta');
   if (typeof metaMod.getMeta !== 'function') return null;
-  const ctx = loader.createProviderContext(providerValue, config);
+  const ctx = loader.createProviderContext(providerValue);
   const info = await loader.runWithTimeout(
     (signal) =>
       metaMod.getMeta({
@@ -480,13 +439,13 @@ async function getProviderMeta(loader, providerValue, link, config = null) {
         signal,
         providerContext: ctx,
       }),
-    providerValue === 'cncverse' ? 35000 : 12000
+    12000
   );
   if (info) metaCache.set(cacheKey, info);
   return info;
 }
 
-async function handleMeta(loader, type, id, config = null) {
+async function handleMeta(loader, type, id) {
   const idStr = String(id || '').trim();
   // Serve Cinemeta meta for IMDb tt... IDs (fixes "No addon provides meta" in Nuvio)
   if (/^tt\d+$/i.test(idStr)) {
@@ -514,7 +473,7 @@ async function handleMeta(loader, type, id, config = null) {
   const { providerValue, link } = parsed;
   const start = Date.now();
   try {
-    const info = await getProviderMeta(loader, providerValue, link, config);
+    const info = await getProviderMeta(loader, providerValue, link);
     if (!info) return { meta: null };
 
     const metaType = info.type === 'series' ? 'series' : 'movie';
@@ -558,10 +517,10 @@ async function handleMeta(loader, type, id, config = null) {
             try {
               if (!epMod) epMod = await loader.loadModule(providerValue, 'episodes');
               if (epMod && typeof epMod.getEpisodes === 'function') {
-                const ctx = loader.createProviderContext(providerValue, config);
+                const ctx = loader.createProviderContext(providerValue);
                 const eps = await loader.runWithTimeout(
                   (signal) => epMod.getEpisodes({ url: entry.episodesLink, signal, providerContext: ctx }),
-                  providerValue === 'cncverse' ? 25000 : 10000
+                  10000
                 );
                 if (Array.isArray(eps) && eps.length > 0) {
                   expanded = true;
@@ -606,10 +565,10 @@ async function handleMeta(loader, type, id, config = null) {
   }
 }
 
-async function resolveStreamsFromLink(loader, providerValue, providerName, link, type, titleHint = '', qualityHint = '', config = null) {
+async function resolveStreamsFromLink(loader, providerValue, providerName, link, type, titleHint = '', qualityHint = '') {
   const streamMod = await loader.loadModule(providerValue, 'stream');
   if (typeof streamMod.getStream !== 'function') return [];
-  const ctx = loader.createProviderContext(providerValue, config);
+  const ctx = loader.createProviderContext(providerValue);
   const res = await loader.runWithTimeout(
     (signal) =>
       streamMod.getStream({
@@ -618,7 +577,7 @@ async function resolveStreamsFromLink(loader, providerValue, providerName, link,
         signal,
         providerContext: ctx,
       }),
-    providerValue === 'cncverse' ? 35000 : 11000
+    11000
   );
   if (!Array.isArray(res)) return [];
   return res.map((s) => ({
@@ -630,7 +589,7 @@ async function resolveStreamsFromLink(loader, providerValue, providerName, link,
   }));
 }
 
-async function collectStreamsForProviderMeta(loader, providerValue, providerName, info, mediaType, season, episode, config = null) {
+async function collectStreamsForProviderMeta(loader, providerValue, providerName, info, mediaType, season, episode) {
   const out = [];
   const linkList = Array.isArray(info.linkList) ? info.linkList : [];
   if (linkList.length === 0) return out;
@@ -666,7 +625,7 @@ async function collectStreamsForProviderMeta(loader, providerValue, providerName
         try {
           const epMod = await loader.loadModule(providerValue, 'episodes');
           if (typeof epMod.getEpisodes === 'function') {
-            const ctx = loader.createProviderContext(providerValue, config);
+            const ctx = loader.createProviderContext(providerValue);
             const eps = await loader.runWithTimeout((signal) =>
               epMod.getEpisodes({
                 url: entry.episodesLink,
@@ -706,7 +665,7 @@ async function collectStreamsForProviderMeta(loader, providerValue, providerName
 
   const resolved = await Promise.allSettled(
     candidateLinks.slice(0, 4).map((c) =>
-      resolveStreamsFromLink(loader, providerValue, providerName, c.link, mediaType, c.hint, c.quality, config)
+      resolveStreamsFromLink(loader, providerValue, providerName, c.link, mediaType, c.hint, c.quality)
     )
   );
   for (const r of resolved) {
@@ -717,34 +676,14 @@ async function collectStreamsForProviderMeta(loader, providerValue, providerName
   return out;
 }
 
-async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, queryYear, mediaType, season, episode, config = null, imdbId = '') {
+async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, queryYear, mediaType, season, episode) {
   const providerValue = providerMeta.value;
   const providerName = providerMeta.displayName;
-  if (providerValue === 'cncverse' && !(config && config.cncverseUrl)) return [];
   const start = Date.now();
   try {
-    // Fast-path: CNCVerse is a Stremio addon and accepts direct movie|tt... / series|tt...:s:e refs
-    if (providerValue === 'cncverse' && /^tt\d+$/i.test(String(imdbId || ''))) {
-      const refType = mediaType === 'series' ? 'series' : 'movie';
-      const epSuffix = refType === 'series' && season && episode ? `:${season}:${episode}` : '';
-      const directLink = `${refType}|${imdbId}${epSuffix}`;
-      const streams = await resolveStreamsFromLink(
-        loader,
-        providerValue,
-        providerName,
-        directLink,
-        refType,
-        queryTitle,
-        '',
-        config
-      );
-      loader.recordHealth(providerValue, true, Date.now() - start);
-      return streams;
-    }
-
     const postsMod = await loader.loadModule(providerValue, 'posts');
     if (typeof postsMod.getSearchPosts !== 'function') return [];
-    const ctx = loader.createProviderContext(providerValue, config);
+    const ctx = loader.createProviderContext(providerValue);
 
     const posts = await loader.runWithTimeout(
       (signal) =>
@@ -755,7 +694,7 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
           signal,
           providerContext: ctx,
         }),
-      providerValue === 'cncverse' ? 30000 : 9000
+      9000
     );
 
     if (!Array.isArray(posts) || posts.length === 0) {
@@ -773,7 +712,7 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
       return [];
     }
 
-    const info = await getProviderMeta(loader, providerValue, best.post.link, config);
+    const info = await getProviderMeta(loader, providerValue, best.post.link);
     if (!info) return [];
 
     const streams = await collectStreamsForProviderMeta(
@@ -783,8 +722,7 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
       info,
       mediaType,
       season,
-      episode,
-      config
+      episode
     );
     loader.recordHealth(providerValue, true, Date.now() - start);
     return streams;
@@ -810,21 +748,21 @@ async function handleStream(loader, config, type, id, publicBaseUrl) {
       let raw = [];
       if (extra === 'epList') {
         const epMod = await loader.loadModule(providerValue, 'episodes');
-        const ctx = loader.createProviderContext(providerValue, config);
+        const ctx = loader.createProviderContext(providerValue);
         const eps = await loader.runWithTimeout(
           (signal) => epMod.getEpisodes({ url: link, signal, providerContext: ctx }),
-          providerValue === 'cncverse' ? 35000 : 12000
+          12000
         );
         const firstEp = Array.isArray(eps) && eps[0];
         if (firstEp && firstEp.link) {
-          raw = await resolveStreamsFromLink(loader, providerValue, pMeta.displayName, firstEp.link, 'series', firstEp.title || '', '', config);
+          raw = await resolveStreamsFromLink(loader, providerValue, pMeta.displayName, firstEp.link, 'series', firstEp.title || '', '');
         }
       } else if (extra === 'movie' || extra === 'series') {
-        raw = await resolveStreamsFromLink(loader, providerValue, pMeta.displayName, link, extra, '', '', config);
+        raw = await resolveStreamsFromLink(loader, providerValue, pMeta.displayName, link, extra, '', '');
       } else {
-        const info = await getProviderMeta(loader, providerValue, link, config);
+        const info = await getProviderMeta(loader, providerValue, link);
         if (info) {
-          raw = await collectStreamsForProviderMeta(loader, providerValue, pMeta.displayName, info, info.type || type, 1, 1, config);
+          raw = await collectStreamsForProviderMeta(loader, providerValue, pMeta.displayName, info, info.type || type, 1, 1);
         }
       }
       const enriched = await enrichStreamsWithProbe(raw);
@@ -845,8 +783,7 @@ async function handleStream(loader, config, type, id, publicBaseUrl) {
   const season = parts[1] ? parseInt(parts[1], 10) : null;
   const episode = parts[2] ? parseInt(parts[2], 10) : null;
 
-  const cncKey = config.cncverseUrl ? `:cv=${Buffer.from(config.cncverseUrl).toString('base64url').slice(-12)}` : '';
-  const rawCacheKey = `imdb:${type}:${id}:${(config.providers || []).slice().sort().join(',')}${cncKey}`;
+  const rawCacheKey = `imdb:${type}:${id}:${(config.providers || []).slice().sort().join(',')}`;
   let rawStreams = streamCache.get(rawCacheKey);
 
   if (!rawStreams) {
@@ -859,7 +796,7 @@ async function handleStream(loader, config, type, id, publicBaseUrl) {
 
     const results = await Promise.allSettled(
       activeProviders.map((p) =>
-        fetchRawStreamsForProvider(loader, p, meta.name, meta.year, type, season, episode, config, imdbId)
+        fetchRawStreamsForProvider(loader, p, meta.name, meta.year, type, season, episode)
       )
     );
 

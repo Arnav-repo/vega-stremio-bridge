@@ -64,9 +64,7 @@ const DEFAULT_CONFIG = {
   preferredLangs: [], // e.g. ['hi', 'en']
   formatterPreset: 'modern',
   useProxy: false,
-  cncverseUrl: '',
   catalogMode: 'providers', // 'providers' (default per-provider rows) | 'unified' (optional TMDB/IMDb style)
-  showCncCatalog: true,
 };
 
 function sanitizeStringArray(value, maxItems = 100) {
@@ -74,20 +72,12 @@ function sanitizeStringArray(value, maxItems = 100) {
   return [...new Set(value.map((v) => String(v || '').trim()).filter(Boolean))].slice(0, maxItems);
 }
 
-function sanitizeCncverseUrl(value) {
-  let raw = String(value || '').trim();
-  if (!raw) return '';
-  raw = raw.replace(/^stremio:\/\//i, 'https://');
-  if (!/^https?:\/\//i.test(raw)) raw = `https://${raw}`;
-  raw = raw.split('#')[0].split('?')[0].replace(/\/+$/, '');
-  if (!/^https?:\/\/[^/\s]+(\/[^\s]*)?$/i.test(raw)) return '';
-  return raw.slice(0, 300);
-}
-
 function normalizeConfig(input) {
   const src = input && typeof input === 'object' ? input : {};
   const qualities = sanitizeStringArray(src.qualities, 10).filter((q) => RESOLUTIONS.includes(q));
-  const providers = sanitizeStringArray(src.providers, 100).filter((p) => /^[a-zA-Z0-9_-]+$/.test(p));
+  const providers = sanitizeStringArray(src.providers, 100).filter(
+    (p) => /^[a-zA-Z0-9_-]+$/.test(p) && p.toLowerCase() !== 'cncverse'
+  );
   const hiddenCatalogs = sanitizeStringArray(src.hiddenCatalogs, 150);
   const preferredLangs = sanitizeStringArray(src.preferredLangs, 20).map((l) => l.toLowerCase());
   const formatterPreset = FORMATTER_PRESETS[src.formatterPreset] ? src.formatterPreset : 'modern';
@@ -111,9 +101,7 @@ function normalizeConfig(input) {
     preferredLangs,
     formatterPreset,
     useProxy: Boolean(src.useProxy),
-    cncverseUrl: sanitizeCncverseUrl(src.cncverseUrl),
     catalogMode,
-    showCncCatalog: src.showCncCatalog !== false,
   };
 }
 
@@ -137,8 +125,6 @@ function encodeConfig(cfg) {
     fp: n.formatterPreset,
     px: n.useProxy ? 1 : 0,
     cm: n.catalogMode,
-    sc: n.showCncCatalog ? 1 : 0,
-    ...(n.cncverseUrl ? { cv: n.cncverseUrl } : {}),
   };
   return Buffer.from(JSON.stringify(compact), 'utf8').toString('base64url');
 }
@@ -167,9 +153,7 @@ function decodeConfig(token) {
         preferredLangs: raw.pl ?? raw.preferredLangs,
         formatterPreset: raw.fp ?? raw.formatterPreset,
         useProxy: raw.px !== undefined ? Boolean(raw.px) : raw.useProxy,
-        cncverseUrl: raw.cv ?? raw.cncverseUrl,
         catalogMode: raw.cm ?? raw.catalogMode,
-        showCncCatalog: raw.sc !== undefined ? Boolean(raw.sc) : raw.showCncCatalog,
       });
     }
   } catch {
@@ -186,5 +170,4 @@ module.exports = {
   normalizeConfig,
   encodeConfig,
   decodeConfig,
-  sanitizeCncverseUrl,
 };

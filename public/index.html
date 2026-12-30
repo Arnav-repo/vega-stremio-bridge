@@ -121,21 +121,6 @@
           <div class="empty-state">Loading Vega providers...</div>
         </div>
       </div>
-
-      <div class="card cnc-card">
-        <div class="cnc-head">
-          <div>
-            <h3>🌀 CNCVerse Manifest URL</h3>
-            <p class="muted">Apna <code>cncverse.dpdns.org/u/.../manifest.json</code> link yahan paste karo to <strong>CNCVerse</strong> provider isi addon ke andar chalega!</p>
-          </div>
-          <span id="cncStatusBadge" class="cnc-badge">Not set</span>
-        </div>
-        <div class="cnc-row">
-          <input id="cncverseUrlInput" type="url" placeholder="https://cncverse.dpdns.org/u/your_profile/manifest.json" />
-          <button id="cncTestBtn" class="btn btn-primary btn-sm">Test &amp; Save</button>
-        </div>
-        <p id="cncHelperMsg" class="muted cnc-msg"></p>
-      </div>
     </section>
 
     <!-- Tab: Quality & Filters -->
@@ -274,17 +259,9 @@
         <label class="field">
           <span>Catalog Mode</span>
           <select id="catalogMode">
-            <option value="providers">Per-Provider Rows (Default — Har provider ki alag row + CNCVerse universal IDs)</option>
+            <option value="providers">Per-Provider Rows (Default — Har provider ki alag row)</option>
             <option value="unified">Unified TMDB/IMDb Style (Optional — Sirf Popular/New/Top Rated rows)</option>
           </select>
-        </label>
-
-        <label class="toggle-row" id="showCncCatalogRow">
-          <div>
-            <strong>Show CNCVerse Catalog Row</strong>
-            <p class="muted">Unified mode mein CNCVerse ka catalog bhi saath mein dikhao (IMDb match hone par saare providers aayenge)</p>
-          </div>
-          <input type="checkbox" id="showCncCatalog" class="switch" />
         </label>
 
         <div class="divider"></div>

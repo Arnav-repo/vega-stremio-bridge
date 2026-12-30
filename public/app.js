@@ -82,19 +82,36 @@
   }
 
   function profileConfigPayload(profile) {
-    const { id, editKey, readOnly, ...cfg } = profile;
-    return cfg;
+    const { id, editKey, readOnly, cncverseUrl, showCncCatalog, ...cfg } = profile;
+    return {
+      ...cfg,
+      providers: Array.isArray(cfg.providers)
+        ? cfg.providers.filter((p) => String(p).toLowerCase() !== 'cncverse')
+        : [],
+      hiddenCatalogs: Array.isArray(cfg.hiddenCatalogs)
+        ? cfg.hiddenCatalogs.filter((c) => String(c).toLowerCase() !== 'cncverse')
+        : [],
+    };
   }
 
   async function loadProfiles(defaults) {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
       if (saved && Array.isArray(saved.profiles) && saved.profiles.length > 0) {
-        state.profiles = saved.profiles.map((p) => ({
-          ...p,
-          id: PROFILE_ID_RE.test(String(p.id || '')) ? p.id : makeId(),
-          editKey: p.editKey || makeEditKey(),
-        }));
+        state.profiles = saved.profiles.map((p) => {
+          const { cncverseUrl, showCncCatalog, ...rest } = p;
+          return {
+            ...rest,
+            providers: Array.isArray(rest.providers)
+              ? rest.providers.filter((x) => String(x).toLowerCase() !== 'cncverse')
+              : [...defaults.providers],
+            hiddenCatalogs: Array.isArray(rest.hiddenCatalogs)
+              ? rest.hiddenCatalogs.filter((x) => String(x).toLowerCase() !== 'cncverse')
+              : [],
+            id: PROFILE_ID_RE.test(String(rest.id || '')) ? rest.id : makeId(),
+            editKey: rest.editKey || makeEditKey(),
+          };
+        });
         state.activeProfileId = saved.activeProfileId || state.profiles[0].id;
         if (!state.profiles.some((p) => p.id === state.activeProfileId)) {
           state.activeProfileId = state.profiles[0].id;
@@ -278,8 +295,7 @@
       $('statCatalogsSub').textContent = 'Streams only';
     } else if (mode === 'unified') {
       const uniVisible = UNI_CATALOG_ROWS.filter((c) => !profile.hiddenCatalogs.includes(c.id)).length;
-      const cncExtra = profile.showCncCatalog !== false && profile.cncverseUrl && profile.providers.includes('cncverse') ? 1 : 0;
-      $('statCatalogsSub').textContent = `Unified (${uniVisible + cncExtra} rows)`;
+      $('statCatalogsSub').textContent = `Unified (${uniVisible} rows)`;
     } else {
       const visibleCats = profile.providers.filter((id) => !profile.hiddenCatalogs.includes(id)).length;
       $('statCatalogsSub').textContent = `${Math.min(visibleCats, 18)} home rows`;
@@ -476,15 +492,11 @@
     const profile = getActiveProfile();
     const wrap = $('catalogsList');
     const modeEl = $('catalogMode');
-    const cncRow = $('showCncCatalogRow');
-    const cncCheck = $('showCncCatalog');
     const heading = $('catalogsHeading');
     const sub = $('catalogsSub');
 
     const mode = profile.catalogMode || 'providers';
     if (modeEl) modeEl.value = mode;
-    if (cncCheck) cncCheck.checked = profile.showCncCatalog !== false;
-    if (cncRow) cncRow.style.display = mode === 'unified' ? 'flex' : 'none';
 
     wrap.innerHTML = '';
     if (mode === 'unified') {
@@ -532,28 +544,9 @@
     }
   }
 
-  function renderCncverseCard() {
-    const profile = getActiveProfile();
-    const input = $('cncverseUrlInput');
-    const badge = $('cncStatusBadge');
-    const msg = $('cncHelperMsg');
-    if (!input || !badge || !msg) return;
-    input.value = profile.cncverseUrl || '';
-    if (profile.cncverseUrl) {
-      badge.className = 'cnc-badge ok';
-      badge.textContent = 'Connected';
-      msg.textContent = 'Saved! Toggle "CNCVerse" ON/OFF above — changes sync automatically.';
-    } else {
-      badge.className = 'cnc-badge';
-      badge.textContent = 'Not set';
-      msg.textContent = '';
-    }
-  }
-
   function renderAll() {
     renderProfiles();
     renderProviders();
-    renderCncverseCard();
     renderFilters();
     renderFormatter();
     renderCatalogs();
@@ -646,68 +639,6 @@
       getActiveProfile().catalogMode = e.target.value;
       renderCatalogs();
       scheduleEncode();
-    });
-    $('showCncCatalog').addEventListener('change', (e) => {
-      getActiveProfile().showCncCatalog = e.target.checked;
-      scheduleEncode();
-    });
-
-    // CNCVerse Manifest URL Test & Save
-    $('cncTestBtn').addEventListener('click', async () => {
-      const profile = getActiveProfile();
-      const inputVal = $('cncverseUrlInput').value.trim();
-      const badge = $('cncStatusBadge');
-      const msg = $('cncHelperMsg');
-      const btn = $('cncTestBtn');
-
-      if (!inputVal) {
-        profile.cncverseUrl = '';
-        badge.className = 'cnc-badge';
-        badge.textContent = 'Not set';
-        msg.textContent = 'CNCVerse URL cleared.';
-        scheduleEncode();
-        showToast('CNCVerse URL cleared');
-        return;
-      }
-
-      btn.disabled = true;
-      btn.textContent = 'Testing...';
-      badge.className = 'cnc-badge';
-      badge.textContent = 'Checking';
-      msg.textContent = '';
-      try {
-        const res = await fetch('/api/check-cncverse', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: inputVal }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          badge.className = 'cnc-badge err';
-          badge.textContent = 'Failed';
-          msg.textContent = data.error || 'Could not reach manifest URL.';
-          showToast('Connection failed');
-          return;
-        }
-        profile.cncverseUrl = data.manifestUrl;
-        if (!profile.providers.includes('cncverse')) {
-          profile.providers.push('cncverse');
-        }
-        badge.className = 'cnc-badge ok';
-        badge.textContent = 'Connected';
-        msg.textContent = `✓ ${data.name} (${data.catalogsCount} catalogs) — saved & synced!`;
-        renderProviders();
-        renderCatalogs();
-        scheduleEncode();
-        showToast('CNCVerse connected & synced!');
-      } catch (err) {
-        badge.className = 'cnc-badge err';
-        badge.textContent = 'Error';
-        msg.textContent = err.message;
-      } finally {
-        btn.disabled = false;
-        btn.textContent = 'Test & Save';
-      }
     });
 
     // New profile
