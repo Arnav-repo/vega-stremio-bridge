@@ -92,8 +92,56 @@ function matchesEpisode(title, episodeNum) {
   if (!episodeNum) return true;
   const e = Number(episodeNum);
   const text = String(title || '');
-  const re = new RegExp(`(?:episode\\s*0*${e}\\b|\\bep\\s*0*${e}\\b|\\be0*${e}\\b|\\b0*${e}\\b)`, 'i');
-  return re.test(text);
+  // 1. Strong explicit episode markers: S01E01, Episode 1, Ep 01, E1
+  const explicitRe = new RegExp(
+    `(?:s\\d+\\s*e0*${e}(?!\\d)|\\bepisode\\s*0*${e}(?!\\d)|\\bep\\.?\\s*0*${e}(?!\\d)|\\be0*${e}(?!\\d))`,
+    'i'
+  );
+  if (explicitRe.test(text)) return true;
+  // 2. Fallback: only match standalone number after removing season/year/resolution tokens
+  const stripped = text
+    .replace(/\bseason\s*\d+\b/gi, ' ')
+    .replace(/\bs\d+\b/gi, ' ')
+    .replace(/\b(2160|1080|720|480|360)p?\b/gi, ' ')
+    .replace(/\b(19|20)\d{2}\b/g, ' ')
+    .replace(/\b(10|8)bit\b/gi, ' ')
+    .replace(/\b(x|h)\.?26[45]\b/gi, ' ')
+    .replace(/\b5\.1\b/g, ' ');
+  return new RegExp(`(?:^|[\\s._\\-\\[(])0*${e}(?:$|[\\s._\\-\\])])`, 'i').test(stripped);
+}
+
+const CINEMETA_HOSTS = [
+  'https://cinemeta-live.strem.io',
+  'https://v3-cinemeta.strem.io',
+  'https://v3-cinemeta.stremio.com',
+];
+
+const UNIVERSAL_GENRES = [
+  'Action', 'Adventure', 'Animation', 'Biography', 'Comedy', 'Crime',
+  'Documentary', 'Drama', 'Family', 'Fantasy', 'History', 'Horror',
+  'Mystery', 'Romance', 'Sci-Fi', 'Sport', 'Thriller', 'War',
+];
+
+const UNIVERSAL_CATALOGS = [
+  { id: 'uni_movie_top', type: 'movie', feed: 'top', name: 'Popular Movies', hasGenre: true, hasSearch: true },
+  { id: 'uni_series_top', type: 'series', feed: 'top', name: 'Popular Series', hasGenre: true, hasSearch: true },
+  { id: 'uni_movie_year', type: 'movie', feed: 'year', name: 'New Movies', hasGenre: true, hasSearch: false },
+  { id: 'uni_series_year', type: 'series', feed: 'year', name: 'New Series', hasGenre: true, hasSearch: false },
+  { id: 'uni_movie_rating', type: 'movie', feed: 'imdbRating', name: 'Top Rated Movies', hasGenre: true, hasSearch: false },
+  { id: 'uni_series_rating', type: 'series', feed: 'imdbRating', name: 'Top Rated Series', hasGenre: true, hasSearch: false },
+];
+
+async function fetchFromCinemetaHosts(relPath, timeoutMs = 8000) {
+  let lastErr = null;
+  for (const host of CINEMETA_HOSTS) {
+    try {
+      const res = await axios.get(`${host}${relPath}`, { timeout: timeoutMs });
+      if (res && res.data) return res.data;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('All metadata hosts unreachable');
 }
 
 async function fetchCinemeta(type, imdbId) {
@@ -101,10 +149,8 @@ async function fetchCinemeta(type, imdbId) {
   const cached = cinemetaCache.get(cacheKey);
   if (cached) return cached;
   try {
-    const res = await axios.get(`https://v3-cinemeta.stremio.com/meta/${type}/${imdbId}.json`, {
-      timeout: 8000,
-    });
-    const meta = res.data && res.data.meta;
+    const data = await fetchFromCinemetaHosts(`/meta/${type}/${imdbId}.json`, 8000);
+    const meta = data && data.meta;
     if (meta && meta.name) {
       const info = {
         name: meta.name,
@@ -118,6 +164,84 @@ async function fetchCinemeta(type, imdbId) {
     console.warn(`[Cinemeta] Failed for ${imdbId}:`, err.message);
   }
   return null;
+}
+
+function extractPostImdbId(post) {
+  if (!post) return '';
+  if (post.ids && /^tt\d{6,10}$/i.test(String(post.ids.imdb || ''))) {
+    return String(post.ids.imdb).toLowerCase();
+  }
+  if (/^tt\d{6,10}$/i.test(String(post.id || ''))) {
+    return String(post.id).toLowerCase();
+  }
+  const linkMatch = String(post.link || '').match(/(?:^|[|/:?&])(tt\d{6,10})(?:$|[:|/?&#])/i);
+  if (linkMatch) return linkMatch[1].toLowerCase();
+  return '';
+}
+
+async function handleUniversalCatalog(uniDef, extra) {
+  const search = extra.search ? String(extra.search).trim() : '';
+  const genre = extra.genre ? String(extra.genre).trim() : '';
+  const skip = parseInt(extra.skip || '0', 10) || 0;
+
+  const cacheKey = `uni:${uniDef.id}:${search}:${genre}:${skip}`;
+  const cached = catalogCache.get(cacheKey);
+  if (cached) return cached;
+
+  try {
+    let metas = [];
+    if (search) {
+      const data = await fetchFromCinemetaHosts(
+        `/catalog/${uniDef.type}/top/search=${encodeURIComponent(search)}.json`,
+        8000
+      );
+      metas = Array.isArray(data.metas) ? data.metas : [];
+    } else if (genre) {
+      // Cinemeta ignores genre on some live edges; filter locally over top feed pages
+      const collected = [];
+      const seen = new Set();
+      const gLower = genre.toLowerCase();
+      for (const offset of [0, 50]) {
+        const suffix = offset > 0 ? `/skip=${offset}.json` : '.json';
+        const data = await fetchFromCinemetaHosts(`/catalog/${uniDef.type}/${uniDef.feed}${suffix}`, 8000);
+        for (const m of Array.isArray(data.metas) ? data.metas : []) {
+          if (!m || !m.id || seen.has(m.id)) continue;
+          const mGenres = Array.isArray(m.genres) ? m.genres : (Array.isArray(m.genre) ? m.genre : []);
+          if (mGenres.some((x) => String(x).toLowerCase() === gLower)) {
+            seen.add(m.id);
+            collected.push(m);
+          }
+        }
+      }
+      metas = collected.slice(skip, skip + 50);
+    } else {
+      const suffix = skip > 0 ? `/skip=${skip}.json` : '.json';
+      const data = await fetchFromCinemetaHosts(`/catalog/${uniDef.type}/${uniDef.feed}${suffix}`, 8000);
+      metas = Array.isArray(data.metas) ? data.metas : [];
+    }
+
+    const cleaned = metas
+      .filter((m) => m && m.id && m.name)
+      .map((m) => ({
+        id: m.id, // real IMDb tt... ID -> tapping Play queries ALL enabled providers!
+        type: m.type || uniDef.type,
+        name: m.name,
+        poster: m.poster || undefined,
+        background: m.background || undefined,
+        logo: m.logo || undefined,
+        description: m.description || undefined,
+        releaseInfo: m.releaseInfo || (m.year ? String(m.year) : undefined),
+        imdbRating: m.imdbRating ? String(m.imdbRating) : undefined,
+        genres: Array.isArray(m.genres) ? m.genres : undefined,
+      }));
+
+    const result = { metas: cleaned };
+    catalogCache.set(cacheKey, result);
+    return result;
+  } catch (err) {
+    console.warn(`[UniversalCatalog] ${uniDef.id} failed:`, err.message);
+    return { metas: [] };
+  }
 }
 
 async function providerCacheSuffix(providerValue, config) {
@@ -137,39 +261,81 @@ async function buildManifest(loader, config, configToken) {
 
   const catalogs = [];
   if (config.enableCatalogs) {
-    // Load catalog definitions in parallel (cached after first fetch)
-    const entries = await Promise.all(
-      activeProviders.slice(0, 18).map(async (p) => {
-        if (p.value === 'cncverse' && !config.cncverseUrl) {
-          return { p, info: { catalog: [], genres: [] } };
-        }
-        const info = await loader.getProviderCatalogInfo(p.value, config);
-        return { p, info };
-      })
-    );
+    const mode = config.catalogMode || 'unified';
 
-    for (const { p, info } of entries) {
-      if (hiddenSet.has(p.value)) continue;
-      if (p.value === 'cncverse' && !config.cncverseUrl) continue;
-      const genreOptions = [
-        ...(info.catalog || []),
-        ...(info.genres || []),
-      ]
-        .filter((c) => c && c.title && !String(c.filter || '').includes('__setup__'))
-        .map((c) => c.title)
-        .filter((v, i, arr) => arr.indexOf(v) === i)
-        .slice(0, 25);
+    if (mode === 'unified') {
+      // Clean TMDB/IMDb-style catalogs (real tt... IDs -> tapping Play pulls ALL enabled providers!)
+      for (const def of UNIVERSAL_CATALOGS) {
+        if (hiddenSet.has(def.id)) continue;
+        const extra = [];
+        if (def.hasGenre) extra.push({ name: 'genre', options: UNIVERSAL_GENRES, isRequired: false });
+        if (def.hasSearch) extra.push({ name: 'search', isRequired: false });
+        extra.push({ name: 'skip', isRequired: false });
+        catalogs.push({
+          type: def.type,
+          id: def.id,
+          name: def.name,
+          extra,
+        });
+      }
 
-      catalogs.push({
-        type: 'movie',
-        id: `vega_${p.value}`,
-        name: `${p.displayName}`,
-        extra: [
-          ...(genreOptions.length > 0 ? [{ name: 'genre', options: genreOptions, isRequired: false }] : []),
-          { name: 'search', isRequired: false },
-          { name: 'skip', isRequired: false },
-        ],
-      });
+      // Optionally also include CNCVerse catalog ONLY when connected
+      if (config.showCncCatalog !== false && enabledSet.has('cncverse') && config.cncverseUrl && !hiddenSet.has('cncverse')) {
+        const cncInfo = await loader.getProviderCatalogInfo('cncverse', config);
+        const cncGenres = [
+          ...(cncInfo.catalog || []),
+          ...(cncInfo.genres || []),
+        ]
+          .filter((c) => c && c.title && !String(c.filter || '').includes('__setup__'))
+          .map((c) => c.title)
+          .filter((v, i, arr) => arr.indexOf(v) === i)
+          .slice(0, 25);
+        catalogs.push({
+          type: 'movie',
+          id: 'vega_cncverse',
+          name: 'CNCVerse',
+          extra: [
+            ...(cncGenres.length > 0 ? [{ name: 'genre', options: cncGenres, isRequired: false }] : []),
+            { name: 'search', isRequired: false },
+            { name: 'skip', isRequired: false },
+          ],
+        });
+      }
+    } else {
+      // Legacy per-provider catalog rows
+      const entries = await Promise.all(
+        activeProviders.slice(0, 18).map(async (p) => {
+          if (p.value === 'cncverse' && !config.cncverseUrl) {
+            return { p, info: { catalog: [], genres: [] } };
+          }
+          const info = await loader.getProviderCatalogInfo(p.value, config);
+          return { p, info };
+        })
+      );
+
+      for (const { p, info } of entries) {
+        if (hiddenSet.has(p.value)) continue;
+        if (p.value === 'cncverse' && !config.cncverseUrl) continue;
+        const genreOptions = [
+          ...(info.catalog || []),
+          ...(info.genres || []),
+        ]
+          .filter((c) => c && c.title && !String(c.filter || '').includes('__setup__'))
+          .map((c) => c.title)
+          .filter((v, i, arr) => arr.indexOf(v) === i)
+          .slice(0, 25);
+
+        catalogs.push({
+          type: 'movie',
+          id: `vega_${p.value}`,
+          name: `${p.displayName}`,
+          extra: [
+            ...(genreOptions.length > 0 ? [{ name: 'genre', options: genreOptions, isRequired: false }] : []),
+            { name: 'search', isRequired: false },
+            { name: 'skip', isRequired: false },
+          ],
+        });
+      }
     }
   }
 
@@ -178,9 +344,9 @@ async function buildManifest(loader, config, configToken) {
     id: configToken
       ? `org.vegabridge.${configToken.slice(0, 16).replace(/[^a-zA-Z0-9]/g, '')}`
       : 'org.vegabridge.default',
-    version: '1.0.0',
+    version: '1.1.0',
     name: `Vega Bridge${profileTag}`,
-    description: `${activeProviders.length} active Vega providers bridged for Stremio & Nuvio (auto-syncing from ${loader.repo})`,
+    description: `${activeProviders.length} active Vega providers combined under universal IMDb/TMDB catalogs for Stremio & Nuvio`,
     logo: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png',
     resources: [
       'catalog',
@@ -198,6 +364,12 @@ async function buildManifest(loader, config, configToken) {
 }
 
 async function handleCatalog(loader, type, id, extra, config = null) {
+  // Handle unified TMDB/IMDb-style catalogs first
+  const uniDef = UNIVERSAL_CATALOGS.find((c) => c.id === id);
+  if (uniDef) {
+    return handleUniversalCatalog(uniDef, extra);
+  }
+
   await loader.sync();
   const providerValue = String(id || '').replace(/^vega_/, '');
   if (!loader.getProviderMeta(providerValue)) {
@@ -258,16 +430,21 @@ async function handleCatalog(loader, type, id, extra, config = null) {
     }
 
     loader.recordHealth(providerValue, true, Date.now() - start);
+    const useUniversal = !config || config.catalogMode !== 'providers';
     const metas = (Array.isArray(posts) ? posts : [])
       .filter((p) => p && p.title && p.link)
       .slice(0, 40)
-      .map((p) => ({
-        id: encodeLinkId(providerValue, p.link),
-        type: p.type === 'series' ? 'series' : type || 'movie',
-        name: p.title,
-        poster: p.image || undefined,
-        description: p.description || p.tag || undefined,
-      }));
+      .map((p) => {
+        // Promote posts with IMDb IDs to universal tt... IDs so tapping Play pulls ALL providers!
+        const imdbId = useUniversal ? extractPostImdbId(p) : '';
+        return {
+          id: imdbId || encodeLinkId(providerValue, p.link),
+          type: p.type === 'series' ? 'series' : type || 'movie',
+          name: p.title,
+          poster: p.image || undefined,
+          description: p.description || p.tag || undefined,
+        };
+      });
 
     const result = { metas };
     catalogCache.set(cacheKey, result);

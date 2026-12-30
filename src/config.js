@@ -65,6 +65,8 @@ const DEFAULT_CONFIG = {
   formatterPreset: 'modern',
   useProxy: false,
   cncverseUrl: '',
+  catalogMode: 'unified', // 'unified' (TMDB/IMDb style + all providers) | 'providers' (per-provider rows)
+  showCncCatalog: true,
 };
 
 function sanitizeStringArray(value, maxItems = 100) {
@@ -91,6 +93,7 @@ function normalizeConfig(input) {
   const formatterPreset = FORMATTER_PRESETS[src.formatterPreset] ? src.formatterPreset : 'modern';
   const groupBy = ['default', 'provider', 'quality'].includes(src.groupBy) ? src.groupBy : 'default';
   const sortBy = ['quality', 'size', 'provider'].includes(src.sortBy) ? src.sortBy : 'quality';
+  const catalogMode = ['unified', 'providers'].includes(src.catalogMode) ? src.catalogMode : 'unified';
 
   return {
     name: String(src.name || 'Main').trim().slice(0, 40) || 'Main',
@@ -109,6 +112,8 @@ function normalizeConfig(input) {
     formatterPreset,
     useProxy: Boolean(src.useProxy),
     cncverseUrl: sanitizeCncverseUrl(src.cncverseUrl),
+    catalogMode,
+    showCncCatalog: src.showCncCatalog !== false,
   };
 }
 
@@ -131,6 +136,8 @@ function encodeConfig(cfg) {
     pl: n.preferredLangs,
     fp: n.formatterPreset,
     px: n.useProxy ? 1 : 0,
+    cm: n.catalogMode,
+    sc: n.showCncCatalog ? 1 : 0,
     ...(n.cncverseUrl ? { cv: n.cncverseUrl } : {}),
   };
   return Buffer.from(JSON.stringify(compact), 'utf8').toString('base64url');
@@ -161,6 +168,8 @@ function decodeConfig(token) {
         formatterPreset: raw.fp ?? raw.formatterPreset,
         useProxy: raw.px !== undefined ? Boolean(raw.px) : raw.useProxy,
         cncverseUrl: raw.cv ?? raw.cncverseUrl,
+        catalogMode: raw.cm ?? raw.catalogMode,
+        showCncCatalog: raw.sc !== undefined ? Boolean(raw.sc) : raw.showCncCatalog,
       });
     }
   } catch {

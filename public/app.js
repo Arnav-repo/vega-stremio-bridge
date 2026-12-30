@@ -272,11 +272,18 @@
       labels.length === 1 ? labels[0] : `${labels[0]} → ${labels[labels.length - 1]}`;
     $('statCamSub').textContent = profile.blockCam ? 'CAM blocked' : 'All links';
 
-    const visibleCats = profile.providers.filter((id) => !profile.hiddenCatalogs.includes(id)).length;
+    const mode = profile.catalogMode || 'unified';
     $('statCatalogs').textContent = profile.enableCatalogs ? 'ON' : 'OFF';
-    $('statCatalogsSub').textContent = profile.enableCatalogs
-      ? `${Math.min(visibleCats, 18)} home rows`
-      : 'Streams only';
+    if (!profile.enableCatalogs) {
+      $('statCatalogsSub').textContent = 'Streams only';
+    } else if (mode === 'unified') {
+      const uniVisible = UNI_CATALOG_ROWS.filter((c) => !profile.hiddenCatalogs.includes(c.id)).length;
+      const cncExtra = profile.showCncCatalog !== false && profile.cncverseUrl && profile.providers.includes('cncverse') ? 1 : 0;
+      $('statCatalogsSub').textContent = `Unified (${uniVisible + cncExtra} rows)`;
+    } else {
+      const visibleCats = profile.providers.filter((id) => !profile.hiddenCatalogs.includes(id)).length;
+      $('statCatalogsSub').textContent = `${Math.min(visibleCats, 18)} home rows`;
+    }
 
     const preset = state.presets[profile.formatterPreset];
     $('statFormat').textContent = preset ? preset.label.replace('Vega ', '') : 'Modern';
@@ -456,10 +463,53 @@
     $('previewDesc').textContent = fill(preset.descTemplate);
   }
 
+  const UNI_CATALOG_ROWS = [
+    { id: 'uni_movie_top', name: 'Popular Movies (IMDb / TMDB)' },
+    { id: 'uni_series_top', name: 'Popular Series (IMDb / TMDB)' },
+    { id: 'uni_movie_year', name: 'New Movies' },
+    { id: 'uni_series_year', name: 'New Series' },
+    { id: 'uni_movie_rating', name: 'Top Rated Movies' },
+    { id: 'uni_series_rating', name: 'Top Rated Series' },
+  ];
+
   function renderCatalogs() {
     const profile = getActiveProfile();
     const wrap = $('catalogsList');
+    const modeEl = $('catalogMode');
+    const cncRow = $('showCncCatalogRow');
+    const cncCheck = $('showCncCatalog');
+    const heading = $('catalogsHeading');
+    const sub = $('catalogsSub');
+
+    const mode = profile.catalogMode || 'unified';
+    if (modeEl) modeEl.value = mode;
+    if (cncCheck) cncCheck.checked = profile.showCncCatalog !== false;
+    if (cncRow) cncRow.style.display = mode === 'unified' ? 'flex' : 'none';
+
     wrap.innerHTML = '';
+    if (mode === 'unified') {
+      if (heading) heading.textContent = 'Unified Catalog Rows';
+      if (sub) sub.textContent = 'Kisi bhi title par Play dabane par aapke SAARE active providers ek saath aayenge!';
+      for (const c of UNI_CATALOG_ROWS) {
+        const hidden = profile.hiddenCatalogs.includes(c.id);
+        const row = document.createElement('label');
+        row.className = 'catalog-item';
+        row.innerHTML = `<span>${escapeHtml(c.name)}</span><input type="checkbox" class="switch" ${hidden ? '' : 'checked'} />`;
+        row.querySelector('input').addEventListener('change', (e) => {
+          if (e.target.checked) {
+            profile.hiddenCatalogs = profile.hiddenCatalogs.filter((x) => x !== c.id);
+          } else if (!profile.hiddenCatalogs.includes(c.id)) {
+            profile.hiddenCatalogs.push(c.id);
+          }
+          scheduleEncode();
+        });
+        wrap.appendChild(row);
+      }
+      return;
+    }
+
+    if (heading) heading.textContent = 'Active Provider Catalog Rows';
+    if (sub) sub.textContent = 'Uncheck karke kisi provider ka home row hide karein (streams phir bhi milengi)';
     const activeProviders = state.providers.filter((p) => profile.providers.includes(p.value));
     if (activeProviders.length === 0) {
       wrap.innerHTML = '<div class="empty-state">Select providers in Sources tab first.</div>';
@@ -592,6 +642,15 @@
     bindVal('maxSizeGb', 'maxSizeGb', true);
     bindVal('groupBy', 'groupBy');
     bindVal('sortBy', 'sortBy');
+    $('catalogMode').addEventListener('change', (e) => {
+      getActiveProfile().catalogMode = e.target.value;
+      renderCatalogs();
+      scheduleEncode();
+    });
+    $('showCncCatalog').addEventListener('change', (e) => {
+      getActiveProfile().showCncCatalog = e.target.checked;
+      scheduleEncode();
+    });
 
     // CNCVerse Manifest URL Test & Save
     $('cncTestBtn').addEventListener('click', async () => {

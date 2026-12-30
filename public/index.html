@@ -263,7 +263,7 @@
       <div class="card stack-lg">
         <label class="toggle-row">
           <div>
-            <strong>Enable Provider Home Catalogs</strong>
+            <strong>Enable Home Catalogs</strong>
             <p class="muted">Off karne par addon sirf IMDb ID streams dega (clean home screen)</p>
           </div>
           <input type="checkbox" id="enableCatalogs" class="switch" />
@@ -271,9 +271,27 @@
 
         <div class="divider"></div>
 
+        <label class="field">
+          <span>Catalog Mode</span>
+          <select id="catalogMode">
+            <option value="unified">⭐ Unified TMDB/IMDb Style (Play karne par SAARE providers ek saath!)</option>
+            <option value="providers">Per-Provider Rows (Har provider ki alag row)</option>
+          </select>
+        </label>
+
+        <label class="toggle-row" id="showCncCatalogRow">
+          <div>
+            <strong>Show CNCVerse Catalog Row</strong>
+            <p class="muted">Unified mode mein CNCVerse ka catalog bhi saath mein dikhao (IMDb match hone par saare providers aayenge)</p>
+          </div>
+          <input type="checkbox" id="showCncCatalog" class="switch" />
+        </label>
+
+        <div class="divider"></div>
+
         <div>
-          <h3>Active Provider Catalog Rows</h3>
-          <p class="muted">Uncheck karke kisi provider ka home row hide karein (streams phir bhi milengi)</p>
+          <h3 id="catalogsHeading">Catalog Rows</h3>
+          <p class="muted" id="catalogsSub">Toggle karke home rows show/hide karein (streams phir bhi saare providers se milengi)</p>
           <div id="catalogsList" class="catalogs-list"></div>
         </div>
       </div>
