@@ -302,10 +302,11 @@ async function buildManifest(loader, config, configToken) {
         });
       }
     } else {
-      // Default per-provider catalog rows (VMovies, MoviesDrive, 4khdHub, HDHub4u, CNCVerse, etc.)
+      // Default per-provider catalog rows (VMovies, MoviesDrive, 4khdHub, HDHub4u, etc.)
+      // CNCVerse uses Cinemeta movies/series with real tt... IDs so tapping Play pulls ALL providers!
       const entries = await Promise.all(
         activeProviders.slice(0, 18).map(async (p) => {
-          if (p.value === 'cncverse' && !config.cncverseUrl) {
+          if (p.value === 'cncverse') {
             return { p, info: { catalog: [], genres: [] } };
           }
           const info = await loader.getProviderCatalogInfo(p.value, config);
@@ -315,7 +316,30 @@ async function buildManifest(loader, config, configToken) {
 
       for (const { p, info } of entries) {
         if (hiddenSet.has(p.value)) continue;
-        if (p.value === 'cncverse' && !config.cncverseUrl) continue;
+        if (p.value === 'cncverse') {
+          const cncGenreOptions = ['Popular', 'New', 'Top Rated', ...UNIVERSAL_GENRES];
+          catalogs.push({
+            type: 'movie',
+            id: 'vega_cncverse',
+            name: 'CNCVerse',
+            extra: [
+              { name: 'genre', options: cncGenreOptions, isRequired: false },
+              { name: 'search', isRequired: false },
+              { name: 'skip', isRequired: false },
+            ],
+          });
+          catalogs.push({
+            type: 'series',
+            id: 'vega_cncverse',
+            name: 'CNCVerse',
+            extra: [
+              { name: 'genre', options: cncGenreOptions, isRequired: false },
+              { name: 'search', isRequired: false },
+              { name: 'skip', isRequired: false },
+            ],
+          });
+          continue;
+        }
         const genreOptions = [
           ...(info.catalog || []),
           ...(info.genres || []),
@@ -344,7 +368,7 @@ async function buildManifest(loader, config, configToken) {
     id: configToken
       ? `org.vegabridge.${configToken.slice(0, 16).replace(/[^a-zA-Z0-9]/g, '')}`
       : 'org.vegabridge.default',
-    version: '1.1.1',
+    version: '1.1.2',
     name: `Vega Bridge${profileTag}`,
     description: `${activeProviders.length} active Vega providers bridged for Stremio & Nuvio (auto-syncing from ${loader.repo})`,
     logo: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png',
@@ -372,10 +396,25 @@ async function handleCatalog(loader, type, id, extra, config = null) {
 
   await loader.sync();
   const providerValue = String(id || '').replace(/^vega_/, '');
-  if (!loader.getProviderMeta(providerValue)) {
-    return { metas: [] };
+
+  // CNCVerse catalog always uses Cinemeta (real tt... IDs -> tapping any title returns ALL providers!)
+  if (providerValue === 'cncverse') {
+    const mediaType = type === 'series' ? 'series' : 'movie';
+    const rawGenre = extra.genre ? String(extra.genre).trim() : '';
+    const gLower = rawGenre.toLowerCase();
+    let feed = 'top';
+    let filterGenre = '';
+    if (gLower === 'new') feed = 'year';
+    else if (gLower === 'top rated') feed = 'imdbRating';
+    else if (gLower && gLower !== 'popular') filterGenre = rawGenre;
+
+    return handleUniversalCatalog(
+      { id: `cnc_${mediaType}_${feed}`, type: mediaType, feed },
+      { ...extra, genre: filterGenre }
+    );
   }
-  if (providerValue === 'cncverse' && !(config && config.cncverseUrl)) {
+
+  if (!loader.getProviderMeta(providerValue)) {
     return { metas: [] };
   }
 
@@ -415,8 +454,6 @@ async function handleCatalog(loader, type, id, extra, config = null) {
           (item) => String(item.title).toLowerCase() === genre.toLowerCase()
         );
         if (match && match.filter !== undefined) filter = match.filter;
-      } else if (providerValue === 'cncverse' && allFilters.length > 0 && allFilters[0].filter) {
-        filter = allFilters[0].filter;
       }
       posts = await loader.runWithTimeout((signal) =>
         postsMod.getPosts({
@@ -430,8 +467,7 @@ async function handleCatalog(loader, type, id, extra, config = null) {
     }
 
     loader.recordHealth(providerValue, true, Date.now() - start);
-    // Only promote CNCVerse posts to universal tt... IDs so playing from CNCVerse shows ALL providers!
-    const useUniversal = providerValue === 'cncverse' || (config && config.catalogMode === 'unified');
+    const useUniversal = Boolean(config && config.catalogMode === 'unified');
     const metas = (Array.isArray(posts) ? posts : [])
       .filter((p) => p && p.title && p.link)
       .slice(0, 40)
