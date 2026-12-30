@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#09090f" />
+  <title>Vega Bridge — Stremio &amp; Nuvio Addon</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-orb orb-1"></div>
+  <div class="bg-orb orb-2"></div>
+
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo">⚡</div>
+        <div>
+          <h1>Vega Bridge</h1>
+          <p class="subtitle">Stremio &amp; Nuvio Addon Hub</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="syncBtn" class="btn btn-ghost btn-sm" title="Refresh providers from repo">
+          <span class="spin-icon">↻</span> Sync
+        </button>
+      </div>
+    </header>
+
+    <!-- Profiles Hub -->
+    <section class="card profiles-card">
+      <div class="card-head">
+        <div>
+          <h2>Profiles Hub</h2>
+          <p class="muted">Har profile ka alag independent addon link hota hai</p>
+        </div>
+        <button id="newProfileBtn" class="btn btn-secondary btn-sm">+ New</button>
+      </div>
+      <div id="profilesList" class="profiles-row"></div>
+    </section>
+
+    <!-- Hero Stats + Install Card -->
+    <section class="card hero-card">
+      <div class="stats-grid">
+        <div class="stat-box">
+          <span class="stat-label">SOURCES</span>
+          <strong id="statSources">0</strong>
+          <small id="statSourcesSub">loading...</small>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">QUALITIES</span>
+          <strong id="statQualities">4K → 360p</strong>
+          <small id="statCamSub">All links</small>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">CATALOGS</span>
+          <strong id="statCatalogs">ON</strong>
+          <small id="statCatalogsSub">Home rows</small>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">FORMAT</span>
+          <strong id="statFormat">Modern</strong>
+          <small>Stream card</small>
+        </div>
+      </div>
+
+      <div class="install-box">
+        <div class="url-preview-wrap">
+          <span class="url-badge">HTTPS ADDON URL</span>
+          <input id="addonUrlInput" type="text" readonly value="Generating..." />
+        </div>
+        <div class="install-actions">
+          <a id="installStremioBtn" href="#" class="btn btn-primary btn-lg">
+            🚀 Install in Stremio
+          </a>
+          <button id="copyUrlBtn" class="btn btn-secondary btn-lg">
+            📋 Copy Link
+          </button>
+        </div>
+        <p class="hint-text">
+          Nuvio ya Stremio ke Addons section mein yeh link paste karke Install karein. Settings URL ke andar saved rehti hain — kabhi reset nahi hongi!
+        </p>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="sources">Sources</button>
+      <button class="tab" data-tab="filters">Quality &amp; Filters</button>
+      <button class="tab" data-tab="formatter">Formatter</button>
+      <button class="tab" data-tab="catalogs">Catalogs</button>
+    </nav>
+
+    <!-- Tab: Sources -->
+    <section id="tab-sources" class="tab-panel active">
+      <div class="card">
+        <div class="presets-bar">
+          <button class="chip chip-action" data-preset="default">⭐ Dev Choice</button>
+          <button class="chip chip-action" data-preset="india">🇮🇳 India / Hindi</button>
+          <button class="chip chip-action" data-preset="anime">🌸 Anime</button>
+          <button class="chip chip-action" data-preset="all">All Enabled</button>
+          <button class="chip chip-action chip-danger" data-preset="clear">Clear</button>
+        </div>
+
+        <div class="search-row">
+          <input id="sourceSearch" type="search" placeholder="Search providers (e.g. vega, drive, 4khd, anime)..." />
+        </div>
+
+        <div class="filter-pills" id="categoryFilterPills">
+          <button class="pill active" data-cat="all">All</button>
+          <button class="pill" data-cat="active">Active</button>
+          <button class="pill" data-cat="global">Global</button>
+          <button class="pill" data-cat="india">India</button>
+          <button class="pill" data-cat="anime">Anime</button>
+          <button class="pill" data-cat="english">English</button>
+        </div>
+
+        <div id="providersGrid" class="providers-grid">
+          <div class="empty-state">Loading Vega providers...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab: Quality & Filters -->
+    <section id="tab-filters" class="tab-panel">
+      <div class="card stack-lg">
+        <div>
+          <h3>Allowed Resolutions</h3>
+          <p class="muted">Select which qualities appear in Stremio</p>
+          <div id="qualityChips" class="chip-group"></div>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="toggles-list">
+          <label class="toggle-row">
+            <div>
+              <strong>Include Unknown Quality</strong>
+              <p class="muted">Keep streams whose resolution tag isn't detected</p>
+            </div>
+            <input type="checkbox" id="includeUnknownQuality" class="switch" />
+          </label>
+          <label class="toggle-row">
+            <div>
+              <strong>Block CAM / Screeners</strong>
+              <p class="muted">Hide theater/HDCAM/TS recordings</p>
+            </div>
+            <input type="checkbox" id="blockCam" class="switch" />
+          </label>
+          <label class="toggle-row">
+            <div>
+              <strong>Signed Media / HLS Proxy</strong>
+              <p class="muted">Route header-locked streams via server (uses host bandwidth)</p>
+            </div>
+            <input type="checkbox" id="useProxy" class="switch" />
+          </label>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Max Streams per Resolution</span>
+            <select id="maxPerResolution">
+              <option value="0">Unlimited</option>
+              <option value="1">1 link (Fastest)</option>
+              <option value="2">2 links (Clean)</option>
+              <option value="3">3 links</option>
+              <option value="5">5 links</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Min File Size</span>
+            <select id="minSizeMb">
+              <option value="0">No Minimum</option>
+              <option value="200">200 MB</option>
+              <option value="500">500 MB</option>
+              <option value="1024">1 GB</option>
+              <option value="2048">2 GB</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Max File Size</span>
+            <select id="maxSizeGb">
+              <option value="0">Unlimited</option>
+              <option value="2">2 GB</option>
+              <option value="5">5 GB</option>
+              <option value="10">10 GB</option>
+              <option value="20">20 GB</option>
+              <option value="40">40 GB</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Group By</span>
+            <select id="groupBy">
+              <option value="default">Default (Best First)</option>
+              <option value="provider">By Provider</option>
+              <option value="quality">By Quality</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Sort Streams By</span>
+            <select id="sortBy">
+              <option value="quality">Highest Quality First</option>
+              <option value="size">Largest Size First</option>
+              <option value="provider">Provider Order</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="divider"></div>
+
+        <div>
+          <h3>Preferred Audio Languages</h3>
+          <p class="muted">Selected languages appear first inside stream results</p>
+          <div id="langChips" class="chip-group"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab: Formatter -->
+    <section id="tab-formatter" class="tab-panel">
+      <div class="card stack-lg">
+        <div>
+          <h3>Stream Formatter Preset</h3>
+          <p class="muted">Choose how stream links look inside Stremio / Nuvio</p>
+        </div>
+        <div id="formatterPresets" class="preset-cards"></div>
+
+        <div class="preview-card">
+          <div class="preview-label">LIVE PREVIEW</div>
+          <div class="stremio-stream-mock">
+            <div class="mock-left" id="previewName">⚡ VMovies · 1080P</div>
+            <div class="mock-right" id="previewDesc"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab: Catalogs -->
+    <section id="tab-catalogs" class="tab-panel">
+      <div class="card stack-lg">
+        <label class="toggle-row">
+          <div>
+            <strong>Enable Provider Home Catalogs</strong>
+            <p class="muted">Off karne par addon sirf IMDb ID streams dega (clean home screen)</p>
+          </div>
+          <input type="checkbox" id="enableCatalogs" class="switch" />
+        </label>
+
+        <div class="divider"></div>
+
+        <div>
+          <h3>Active Provider Catalog Rows</h3>
+          <p class="muted">Uncheck karke kisi provider ka home row hide karein (streams phir bhi milengi)</p>
+          <div id="catalogsList" class="catalogs-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span id="repoInfo">Syncing provider registry...</span>
+    </footer>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
