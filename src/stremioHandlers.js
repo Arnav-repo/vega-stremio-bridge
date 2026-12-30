@@ -717,12 +717,31 @@ async function collectStreamsForProviderMeta(loader, providerValue, providerName
   return out;
 }
 
-async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, queryYear, mediaType, season, episode, config = null) {
+async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, queryYear, mediaType, season, episode, config = null, imdbId = '') {
   const providerValue = providerMeta.value;
   const providerName = providerMeta.displayName;
   if (providerValue === 'cncverse' && !(config && config.cncverseUrl)) return [];
   const start = Date.now();
   try {
+    // Fast-path: CNCVerse is a Stremio addon and accepts direct movie|tt... / series|tt...:s:e refs
+    if (providerValue === 'cncverse' && /^tt\d+$/i.test(String(imdbId || ''))) {
+      const refType = mediaType === 'series' ? 'series' : 'movie';
+      const epSuffix = refType === 'series' && season && episode ? `:${season}:${episode}` : '';
+      const directLink = `${refType}|${imdbId}${epSuffix}`;
+      const streams = await resolveStreamsFromLink(
+        loader,
+        providerValue,
+        providerName,
+        directLink,
+        refType,
+        queryTitle,
+        '',
+        config
+      );
+      loader.recordHealth(providerValue, true, Date.now() - start);
+      return streams;
+    }
+
     const postsMod = await loader.loadModule(providerValue, 'posts');
     if (typeof postsMod.getSearchPosts !== 'function') return [];
     const ctx = loader.createProviderContext(providerValue, config);
@@ -736,7 +755,7 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
           signal,
           providerContext: ctx,
         }),
-      9000
+      providerValue === 'cncverse' ? 30000 : 9000
     );
 
     if (!Array.isArray(posts) || posts.length === 0) {
@@ -840,7 +859,7 @@ async function handleStream(loader, config, type, id, publicBaseUrl) {
 
     const results = await Promise.allSettled(
       activeProviders.map((p) =>
-        fetchRawStreamsForProvider(loader, p, meta.name, meta.year, type, season, episode, config)
+        fetchRawStreamsForProvider(loader, p, meta.name, meta.year, type, season, episode, config, imdbId)
       )
     );
 

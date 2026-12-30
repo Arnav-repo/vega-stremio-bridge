@@ -200,7 +200,7 @@ class VegaLoader {
         ? {
             async get(key) {
               if (key === 'cncverse_bridgeUrl') return cncUrl;
-              if (key === 'cncverse_lookupTitles') return true;
+              if (key === 'cncverse_lookupTitles') return false;
               if (key === 'cncverse_resolutions') {
                 const qs = config && Array.isArray(config.qualities) ? config.qualities : [];
                 return qs.map((q) => String(q).replace(/p$/i, '')).filter(Boolean);
