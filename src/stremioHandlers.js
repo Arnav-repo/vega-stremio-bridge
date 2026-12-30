@@ -368,13 +368,13 @@ async function buildManifest(loader, config, configToken) {
     id: configToken
       ? `org.vegabridge.${configToken.slice(0, 16).replace(/[^a-zA-Z0-9]/g, '')}`
       : 'org.vegabridge.default',
-    version: '1.1.2',
+    version: '1.1.3',
     name: `Vega Bridge${profileTag}`,
     description: `${activeProviders.length} active Vega providers bridged for Stremio & Nuvio (auto-syncing from ${loader.repo})`,
     logo: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png',
     resources: [
       'catalog',
-      { name: 'meta', types: ['movie', 'series'], idPrefixes: ['vega:'] },
+      { name: 'meta', types: ['movie', 'series'], idPrefixes: ['tt', 'vega:'] },
       { name: 'stream', types: ['movie', 'series'], idPrefixes: ['tt', 'vega:'] },
     ],
     types: ['movie', 'series'],
@@ -513,7 +513,27 @@ async function getProviderMeta(loader, providerValue, link, config = null) {
 }
 
 async function handleMeta(loader, type, id, config = null) {
-  const parsed = decodeLinkId(id);
+  const idStr = String(id || '').trim();
+  // Serve Cinemeta meta for IMDb tt... IDs (fixes "No addon provides meta" in Nuvio)
+  if (/^tt\d+$/i.test(idStr)) {
+    const mediaType = type === 'series' ? 'series' : 'movie';
+    const cacheKey = `meta:tt:${mediaType}:${idStr}`;
+    const cached = metaCache.get(cacheKey);
+    if (cached) return cached;
+    try {
+      const data = await fetchFromCinemetaHosts(`/meta/${mediaType}/${idStr}.json`, 8000);
+      if (data && data.meta) {
+        const result = { meta: data.meta };
+        metaCache.set(cacheKey, result);
+        return result;
+      }
+    } catch (err) {
+      console.warn(`[Meta:tt] Failed for ${idStr}:`, err.message);
+    }
+    return { meta: null };
+  }
+
+  const parsed = decodeLinkId(idStr);
   if (!parsed) return { meta: null };
   await loader.sync();
 
