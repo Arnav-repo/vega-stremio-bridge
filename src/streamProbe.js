@@ -6,7 +6,7 @@ const { COMMON_HEADERS } = require('./vegaLoader');
 
 const probeCache = new NodeCache({ stdTTL: 60 * 60, checkperiod: 300 }); // 1h cache
 const PROBE_TIMEOUT_MS = 3000;
-const MAX_PROBED_STREAMS = 18;
+const MAX_PROBED_STREAMS = 24;
 
 function parseContentDispositionFilename(header) {
   if (!header || typeof header !== 'string') return '';

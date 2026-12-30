@@ -88,6 +88,17 @@ function matchesSeason(title, seasonNum) {
   return re.test(text);
 }
 
+function parseSeasonNumber(entry, fallback = 1) {
+  if (entry && Number(entry.seasonNumber) > 0) return Number(entry.seasonNumber);
+  const title = String((entry && entry.title) || '');
+  const m = title.match(/(?:season\s*0*(\d+)|\bs0*(\d+)(?:\b|e\d+))/i);
+  if (m) {
+    const n = parseInt(m[1] || m[2], 10);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return fallback;
+}
+
 function matchesEpisode(title, episodeNum) {
   if (!episodeNum) return true;
   const e = Number(episodeNum);
@@ -310,7 +321,7 @@ async function buildManifest(loader, config, configToken) {
     id: configToken
       ? `org.vegabridge.${configToken.slice(0, 16).replace(/[^a-zA-Z0-9]/g, '')}`
       : 'org.vegabridge.default',
-    version: '1.2.1',
+    version: '1.3.0',
     name: `Vega Bridge${profileTag}`,
     description: `${activeProviders.length} active Vega providers bridged for Stremio & Nuvio (auto-syncing from ${loader.repo})`,
     logo: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png',
@@ -489,63 +500,104 @@ async function handleMeta(loader, type, id) {
       genres: Array.isArray(info.tags) ? info.tags : undefined,
     };
 
-    // Build episode list if series has linkList
+    // Build episode list grouped by real season number so quality rows don't show as fake extra seasons
     if (metaType === 'series' && Array.isArray(info.linkList) && info.linkList.length > 0) {
-      const videos = [];
-      let epMod = null;
-      let epFallbackIdx = 1;
+      const hasExplicitSeason = info.linkList.some(
+        (e) => e && (Number(e.seasonNumber) > 0 || /(?:season\s*\d+|\bs\d+(?:\b|e\d+))/i.test(String(e.title || '')))
+      );
+      const seasonBuckets = new Map();
+      let lastSeason = 1;
       for (let sIdx = 0; sIdx < info.linkList.length; sIdx += 1) {
         const entry = info.linkList[sIdx];
         if (!entry) continue;
-        const seasonNum = Number(entry.seasonNumber) || (sIdx + 1);
-        if (Array.isArray(entry.directLinks) && entry.directLinks.length > 0) {
+        const seasonNum = hasExplicitSeason
+          ? parseSeasonNumber(entry, lastSeason)
+          : (sIdx + 1);
+        lastSeason = seasonNum;
+        if (!seasonBuckets.has(seasonNum)) seasonBuckets.set(seasonNum, []);
+        seasonBuckets.get(seasonNum).push(entry);
+      }
+
+      const videos = [];
+      const seenEpKeys = new Set();
+      let epMod = null;
+      let epFallbackIdx = 1;
+      let expandedSeasons = 0;
+
+      const sortedSeasons = [...seasonBuckets.entries()].sort((a, b) => a[0] - b[0]);
+      for (const [seasonNum, entries] of sortedSeasons) {
+        let seasonHadEpisodes = false;
+
+        // 1. Prefer directLinks across entries in this season
+        for (const entry of entries) {
+          if (!Array.isArray(entry.directLinks) || entry.directLinks.length === 0) continue;
           for (let eIdx = 0; eIdx < entry.directLinks.length; eIdx += 1) {
             const dl = entry.directLinks[eIdx];
             if (!dl || !dl.link) continue;
-            const epNum = Number(dl.episodeNumber) || (eIdx + 1);
+            const epMatch = String(dl.title || '').match(/(?:s\d+\s*e0*(\d+)|episode[\s._\-]*0*(\d+)|ep\.?[\s._\-]*0*(\d+)|\be0*(\d+)\b)/i);
+            const epNum = Number(dl.episodeNumber) || (epMatch ? parseInt(epMatch[1] || epMatch[2] || epMatch[3] || epMatch[4], 10) : (eIdx + 1));
+            const key = `${seasonNum}:${epNum}`;
+            if (seenEpKeys.has(key)) continue;
+            seenEpKeys.add(key);
+            seasonHadEpisodes = true;
             videos.push({
-              id: encodeLinkId(providerValue, dl.link, dl.type || 'series'),
+              id: encodeLinkId(providerValue, link, `ep:${seasonNum}:${epNum}`),
               title: dl.title || `Episode ${epNum}`,
               season: seasonNum,
               episode: epNum,
               released: new Date(0).toISOString(),
             });
           }
-        } else if (entry.episodesLink) {
-          let expanded = false;
-          if (sIdx < 4) {
+        }
+
+        // 2. Otherwise expand episodesLink once per season (try next quality entry if first fails)
+        if (!seasonHadEpisodes && expandedSeasons < 6) {
+          expandedSeasons += 1;
+          for (const entry of entries) {
+            if (!entry.episodesLink) continue;
             try {
               if (!epMod) epMod = await loader.loadModule(providerValue, 'episodes');
               if (epMod && typeof epMod.getEpisodes === 'function') {
                 const ctx = loader.createProviderContext(providerValue);
                 const eps = await loader.runWithTimeout(
                   (signal) => epMod.getEpisodes({ url: entry.episodesLink, signal, providerContext: ctx }),
-                  10000
+                  12000
                 );
                 if (Array.isArray(eps) && eps.length > 0) {
-                  expanded = true;
                   for (let eIdx = 0; eIdx < eps.length; eIdx += 1) {
                     const ep = eps[eIdx];
                     if (!ep || !ep.link) continue;
-                    const epNum = Number(ep.episodeNumber) || (eIdx + 1);
+                    const epMatch = String(ep.title || '').match(/(?:s\d+\s*e0*(\d+)|episode[\s._\-]*0*(\d+)|ep\.?[\s._\-]*0*(\d+)|\be0*(\d+)\b)/i);
+                    const epNum = Number(ep.episodeNumber) || (epMatch ? parseInt(epMatch[1] || epMatch[2] || epMatch[3] || epMatch[4], 10) : (eIdx + 1));
+                    const realSeason = Number(ep.seasonNumber) || seasonNum;
+                    const key = `${realSeason}:${epNum}`;
+                    if (seenEpKeys.has(key)) continue;
+                    seenEpKeys.add(key);
+                    seasonHadEpisodes = true;
                     videos.push({
-                      id: encodeLinkId(providerValue, ep.link, 'series'),
+                      id: encodeLinkId(providerValue, link, `ep:${realSeason}:${epNum}`),
                       title: ep.title || `Episode ${epNum}`,
-                      season: Number(ep.seasonNumber) || seasonNum,
+                      season: realSeason,
                       episode: epNum,
                       released: new Date(0).toISOString(),
                     });
                   }
+                  if (seasonHadEpisodes) break;
                 }
               }
             } catch {
-              // Fall back to single season placeholder if episode list cannot be expanded
+              // Try next entry in this season
             }
           }
-          if (!expanded) {
+        }
+
+        // 3. Fallback single entry if season episode list could not be expanded
+        if (!seasonHadEpisodes) {
+          const fallbackEntry = entries.find((e) => e.episodesLink) || entries[0];
+          if (fallbackEntry && fallbackEntry.episodesLink) {
             videos.push({
-              id: encodeLinkId(providerValue, entry.episodesLink, 'epList'),
-              title: entry.title || `Season ${seasonNum}`,
+              id: encodeLinkId(providerValue, fallbackEntry.episodesLink, 'epList'),
+              title: fallbackEntry.title || `Season ${seasonNum}`,
               season: seasonNum,
               episode: epFallbackIdx++,
               released: new Date(0).toISOString(),
@@ -553,6 +605,8 @@ async function handleMeta(loader, type, id) {
           }
         }
       }
+
+      videos.sort((a, b) => (a.season - b.season) || (a.episode - b.episode));
       if (videos.length > 0) meta.videos = videos;
     }
 
@@ -577,7 +631,7 @@ async function resolveStreamsFromLink(loader, providerValue, providerName, link,
         signal,
         providerContext: ctx,
       }),
-    11000
+    15000
   );
   if (!Array.isArray(res)) return [];
   return res.map((s) => ({
@@ -589,82 +643,87 @@ async function resolveStreamsFromLink(loader, providerValue, providerName, link,
   }));
 }
 
+const MAX_SERIES_ENTRIES = 10;
+const MAX_MOVIE_ENTRIES = 10;
+const MAX_CANDIDATE_LINKS = 12;
+
 async function collectStreamsForProviderMeta(loader, providerValue, providerName, info, mediaType, season, episode) {
   const out = [];
   const linkList = Array.isArray(info.linkList) ? info.linkList : [];
   if (linkList.length === 0) return out;
 
   const candidateLinks = [];
+  const seenCandidate = new Set();
+  const addCandidate = (link, hint, quality) => {
+    if (!link || seenCandidate.has(link)) return;
+    if (candidateLinks.length >= MAX_CANDIDATE_LINKS) return;
+    seenCandidate.add(link);
+    candidateLinks.push({ link, hint: hint || '', quality: quality || '' });
+  };
+
   if (mediaType === 'series' && season) {
     const seasonEntries = linkList.filter((l) => matchesSeason(l.title, season));
-    const basePool = seasonEntries.length > 0 ? seasonEntries : linkList;
-    // Prefer distinct qualities so user sees 480p / 720p / 1080p / 4K
-    const seenQ = new Set();
-    const pool = [];
-    for (const entry of basePool) {
-      const qKey = String(entry.quality || (String(entry.title || '').match(/(2160p|4k|1080p|720p|480p|360p)/i) || [])[1] || '').toLowerCase();
-      if (qKey && seenQ.has(qKey)) continue;
-      if (qKey) seenQ.add(qKey);
-      pool.push(entry);
-      if (pool.length >= 4) break;
-    }
+    const pool = (seasonEntries.length > 0 ? seasonEntries : linkList).slice(0, MAX_SERIES_ENTRIES);
 
-    for (const entry of pool) {
+    // Collect episode candidate links across ALL quality/server rows (do NOT drop duplicate qualities!)
+    const needsEpisodes = pool.some(
+      (entry) => !(Array.isArray(entry.directLinks) && entry.directLinks.length > 0) && entry.episodesLink
+    );
+    const epMod = needsEpisodes ? await loader.loadModule(providerValue, 'episodes').catch(() => null) : null;
+    const epTasks = pool.map(async (entry) => {
       const entryHint = `${entry.title || ''}`.trim();
       const entryQuality = entry.quality || '';
       if (Array.isArray(entry.directLinks) && entry.directLinks.length > 0) {
-        const epMatch = entry.directLinks.find((dl) => matchesEpisode(dl.title, episode));
-        if (epMatch && epMatch.link) {
-          candidateLinks.push({
-            link: epMatch.link,
-            hint: `${entryHint} ${epMatch.title || ''}`.trim(),
-            quality: entryQuality,
-          });
+        const matches = entry.directLinks.filter((dl) => dl && dl.link && matchesEpisode(dl.title, episode));
+        for (const epMatch of matches) {
+          addCandidate(epMatch.link, `${entryHint} ${epMatch.title || ''}`.trim(), entryQuality);
         }
-      } else if (entry.episodesLink) {
+      } else if (entry.episodesLink && epMod && typeof epMod.getEpisodes === 'function') {
         try {
-          const epMod = await loader.loadModule(providerValue, 'episodes');
-          if (typeof epMod.getEpisodes === 'function') {
-            const ctx = loader.createProviderContext(providerValue);
-            const eps = await loader.runWithTimeout((signal) =>
+          const ctx = loader.createProviderContext(providerValue);
+          const eps = await loader.runWithTimeout(
+            (signal) =>
               epMod.getEpisodes({
                 url: entry.episodesLink,
                 signal,
                 providerContext: ctx,
-              })
-            );
-            const epList = Array.isArray(eps) ? eps : [];
-            const epMatch =
-              epList.find((e) => matchesEpisode(e.title, episode)) ||
-              epList[Math.max(0, Number(episode) - 1)];
-            if (epMatch && epMatch.link) {
-              candidateLinks.push({
-                link: epMatch.link,
-                hint: `${entryHint} ${epMatch.title || ''}`.trim(),
-                quality: entryQuality,
-              });
+              }),
+            12000
+          );
+          const epList = Array.isArray(eps) ? eps : [];
+          const matches = epList.filter((e) => e && e.link && matchesEpisode(e.title, episode));
+          if (matches.length > 0) {
+            for (const epMatch of matches) {
+              addCandidate(epMatch.link, `${entryHint} ${epMatch.title || ''}`.trim(), entryQuality);
+            }
+          } else {
+            const idxFallback = epList[Math.max(0, Number(episode) - 1)];
+            if (idxFallback && idxFallback.link) {
+              addCandidate(idxFallback.link, `${entryHint} ${idxFallback.title || ''}`.trim(), entryQuality);
             }
           }
         } catch {
           // Ignore episode list failure for individual quality row
         }
       }
-    }
+    });
+    await Promise.allSettled(epTasks);
   } else {
-    for (const entry of linkList.slice(0, 4)) {
-      const firstDirect = Array.isArray(entry.directLinks) && entry.directLinks[0];
-      if (firstDirect && firstDirect.link) {
-        candidateLinks.push({
-          link: firstDirect.link,
-          hint: entry.title || firstDirect.title || '',
-          quality: entry.quality || '',
-        });
+    // Movies: skip banner-only entries if real entries exist, and keep ALL directLinks (backup servers!)
+    const nonBanner = linkList.filter((e) => e && !/^available on\s+/i.test(String(e.title || '').trim()));
+    const moviePool = (nonBanner.length > 0 ? nonBanner : linkList).slice(0, MAX_MOVIE_ENTRIES);
+    for (const entry of moviePool) {
+      if (!entry || !Array.isArray(entry.directLinks)) continue;
+      for (const dl of entry.directLinks) {
+        if (!dl || !dl.link) continue;
+        const hint = [entry.title, dl.title && dl.title !== 'Movie' ? dl.title : ''].filter(Boolean).join(' ').trim();
+        addCandidate(dl.link, hint, entry.quality || '');
       }
     }
   }
 
   const resolved = await Promise.allSettled(
-    candidateLinks.slice(0, 4).map((c) =>
+    candidateLinks.map((c) =>
       resolveStreamsFromLink(loader, providerValue, providerName, c.link, mediaType, c.hint, c.quality)
     )
   );
@@ -694,7 +753,7 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
           signal,
           providerContext: ctx,
         }),
-      9000
+      12000
     );
 
     if (!Array.isArray(posts) || posts.length === 0) {
@@ -746,7 +805,15 @@ async function handleStream(loader, config, type, id, publicBaseUrl) {
     const start = Date.now();
     try {
       let raw = [];
-      if (extra === 'epList') {
+      const epTagMatch = String(extra || '').match(/^ep:(\d+):(\d+)$/);
+      if (epTagMatch) {
+        const sNum = parseInt(epTagMatch[1], 10);
+        const eNum = parseInt(epTagMatch[2], 10);
+        const info = await getProviderMeta(loader, providerValue, link);
+        if (info) {
+          raw = await collectStreamsForProviderMeta(loader, providerValue, pMeta.displayName, info, 'series', sNum, eNum);
+        }
+      } else if (extra === 'epList') {
         const epMod = await loader.loadModule(providerValue, 'episodes');
         const ctx = loader.createProviderContext(providerValue);
         const eps = await loader.runWithTimeout(
