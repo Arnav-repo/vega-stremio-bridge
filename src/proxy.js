@@ -168,4 +168,5 @@ function registerProxyRoutes(app, getPublicBaseUrl) {
 module.exports = {
   createSignedProxyUrl,
   registerProxyRoutes,
+  assertSafePublicUrl,
 };

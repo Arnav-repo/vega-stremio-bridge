@@ -64,11 +64,22 @@ const DEFAULT_CONFIG = {
   preferredLangs: [], // e.g. ['hi', 'en']
   formatterPreset: 'modern',
   useProxy: false,
+  cncverseUrl: '',
 };
 
 function sanitizeStringArray(value, maxItems = 100) {
   if (!Array.isArray(value)) return [];
   return [...new Set(value.map((v) => String(v || '').trim()).filter(Boolean))].slice(0, maxItems);
+}
+
+function sanitizeCncverseUrl(value) {
+  let raw = String(value || '').trim();
+  if (!raw) return '';
+  raw = raw.replace(/^stremio:\/\//i, 'https://');
+  if (!/^https?:\/\//i.test(raw)) raw = `https://${raw}`;
+  raw = raw.split('#')[0].split('?')[0].replace(/\/+$/, '');
+  if (!/^https?:\/\/[^/\s]+(\/[^\s]*)?$/i.test(raw)) return '';
+  return raw.slice(0, 300);
 }
 
 function normalizeConfig(input) {
@@ -97,6 +108,7 @@ function normalizeConfig(input) {
     preferredLangs,
     formatterPreset,
     useProxy: Boolean(src.useProxy),
+    cncverseUrl: sanitizeCncverseUrl(src.cncverseUrl),
   };
 }
 
@@ -119,6 +131,7 @@ function encodeConfig(cfg) {
     pl: n.preferredLangs,
     fp: n.formatterPreset,
     px: n.useProxy ? 1 : 0,
+    ...(n.cncverseUrl ? { cv: n.cncverseUrl } : {}),
   };
   return Buffer.from(JSON.stringify(compact), 'utf8').toString('base64url');
 }
@@ -147,6 +160,7 @@ function decodeConfig(token) {
         preferredLangs: raw.pl ?? raw.preferredLangs,
         formatterPreset: raw.fp ?? raw.formatterPreset,
         useProxy: raw.px !== undefined ? Boolean(raw.px) : raw.useProxy,
+        cncverseUrl: raw.cv ?? raw.cncverseUrl,
       });
     }
   } catch {
@@ -163,4 +177,5 @@ module.exports = {
   normalizeConfig,
   encodeConfig,
   decodeConfig,
+  sanitizeCncverseUrl,
 };

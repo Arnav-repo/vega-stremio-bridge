@@ -482,9 +482,28 @@
     }
   }
 
+  function renderCncverseCard() {
+    const profile = getActiveProfile();
+    const input = $('cncverseUrlInput');
+    const badge = $('cncStatusBadge');
+    const msg = $('cncHelperMsg');
+    if (!input || !badge || !msg) return;
+    input.value = profile.cncverseUrl || '';
+    if (profile.cncverseUrl) {
+      badge.className = 'cnc-badge ok';
+      badge.textContent = 'Connected';
+      msg.textContent = 'Saved! Toggle "CNCVerse" ON/OFF above — changes sync automatically.';
+    } else {
+      badge.className = 'cnc-badge';
+      badge.textContent = 'Not set';
+      msg.textContent = '';
+    }
+  }
+
   function renderAll() {
     renderProfiles();
     renderProviders();
+    renderCncverseCard();
     renderFilters();
     renderFormatter();
     renderCatalogs();
@@ -573,6 +592,64 @@
     bindVal('maxSizeGb', 'maxSizeGb', true);
     bindVal('groupBy', 'groupBy');
     bindVal('sortBy', 'sortBy');
+
+    // CNCVerse Manifest URL Test & Save
+    $('cncTestBtn').addEventListener('click', async () => {
+      const profile = getActiveProfile();
+      const inputVal = $('cncverseUrlInput').value.trim();
+      const badge = $('cncStatusBadge');
+      const msg = $('cncHelperMsg');
+      const btn = $('cncTestBtn');
+
+      if (!inputVal) {
+        profile.cncverseUrl = '';
+        badge.className = 'cnc-badge';
+        badge.textContent = 'Not set';
+        msg.textContent = 'CNCVerse URL cleared.';
+        scheduleEncode();
+        showToast('CNCVerse URL cleared');
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Testing...';
+      badge.className = 'cnc-badge';
+      badge.textContent = 'Checking';
+      msg.textContent = '';
+      try {
+        const res = await fetch('/api/check-cncverse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: inputVal }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          badge.className = 'cnc-badge err';
+          badge.textContent = 'Failed';
+          msg.textContent = data.error || 'Could not reach manifest URL.';
+          showToast('Connection failed');
+          return;
+        }
+        profile.cncverseUrl = data.manifestUrl;
+        if (!profile.providers.includes('cncverse')) {
+          profile.providers.push('cncverse');
+        }
+        badge.className = 'cnc-badge ok';
+        badge.textContent = 'Connected';
+        msg.textContent = `✓ ${data.name} (${data.catalogsCount} catalogs) — saved & synced!`;
+        renderProviders();
+        renderCatalogs();
+        scheduleEncode();
+        showToast('CNCVerse connected & synced!');
+      } catch (err) {
+        badge.className = 'cnc-badge err';
+        badge.textContent = 'Error';
+        msg.textContent = err.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Test & Save';
+      }
+    });
 
     // New profile
     $('newProfileBtn').addEventListener('click', () => {

@@ -182,10 +182,50 @@ class VegaLoader {
     });
   }
 
-  createProviderContext(providerValue) {
-    if (!this.kvStores.has(providerValue)) {
-      this.kvStores.set(providerValue, createKvStore(providerValue));
+  createProviderContext(providerValue, config = null) {
+    const cncUrl =
+      providerValue === 'cncverse' && config && config.cncverseUrl
+        ? String(config.cncverseUrl).trim()
+        : '';
+    const nsKey = cncUrl
+      ? `${providerValue}:${crypto.createHash('sha1').update(cncUrl).digest('hex').slice(0, 10)}`
+      : providerValue;
+
+    if (!this.kvStores.has(nsKey)) {
+      this.kvStores.set(nsKey, createKvStore(nsKey));
     }
+    const baseStore = this.kvStores.get(nsKey);
+    const kvStore =
+      providerValue === 'cncverse'
+        ? {
+            async get(key) {
+              if (key === 'cncverse_bridgeUrl') return cncUrl;
+              if (key === 'cncverse_lookupTitles') return true;
+              if (key === 'cncverse_resolutions') {
+                const qs = config && Array.isArray(config.qualities) ? config.qualities : [];
+                return qs.map((q) => String(q).replace(/p$/i, '')).filter(Boolean);
+              }
+              if (key === 'cncverse_hideCatalogs') return [];
+              return baseStore.get(key);
+            },
+            async set(key, value) {
+              if (key === 'cncverse_bridgeUrl' || key === 'cncverse_resolutions' || key === 'cncverse_lookupTitles') {
+                return;
+              }
+              return baseStore.set(key, value);
+            },
+            async delete(key) {
+              return baseStore.delete(key);
+            },
+            async keys() {
+              return baseStore.keys();
+            },
+            async clear() {
+              return baseStore.clear();
+            },
+          }
+        : baseStore;
+
     const self = this;
 
     // Optional FlareSolverr bridge when FLARESOLVERR_URL is set
@@ -236,7 +276,7 @@ class VegaLoader {
         return '';
       },
       openWebView,
-      kvStore: this.kvStores.get(providerValue),
+      kvStore,
       getCookies: async () => ({}),
     };
   }
@@ -318,14 +358,21 @@ class VegaLoader {
     return compiled;
   }
 
-  async getProviderCatalogInfo(providerValue) {
-    const cached = this.catalogMetaCache.get(providerValue);
+  async getProviderCatalogInfo(providerValue, config = null) {
+    const cncUrl =
+      providerValue === 'cncverse' && config && config.cncverseUrl
+        ? String(config.cncverseUrl).trim()
+        : '';
+    const cacheKey = cncUrl
+      ? `${providerValue}:${crypto.createHash('sha1').update(cncUrl).digest('hex').slice(0, 10)}`
+      : providerValue;
+    const cached = this.catalogMetaCache.get(cacheKey);
     if (cached && Date.now() - cached.loadedAt < REFRESH_INTERVAL_MS) {
       return cached;
     }
     try {
       const mod = await this.loadModule(providerValue, 'catalog');
-      const ctx = this.createProviderContext(providerValue);
+      const ctx = this.createProviderContext(providerValue, config);
       const rawCatalog =
         typeof mod.catalog === 'function' ? await mod.catalog({ providerContext: ctx }) : mod.catalog;
       const rawGenres =
@@ -335,7 +382,7 @@ class VegaLoader {
         genres: Array.isArray(rawGenres) ? rawGenres : [],
         loadedAt: Date.now(),
       };
-      this.catalogMetaCache.set(providerValue, info);
+      this.catalogMetaCache.set(cacheKey, info);
       return info;
     } catch {
       return { catalog: [{ title: 'Latest', filter: '' }], genres: [], loadedAt: Date.now() };

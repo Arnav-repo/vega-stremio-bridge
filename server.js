@@ -3,12 +3,14 @@
 const path = require('path');
 const express = require('express');
 const cors = require('cors');
+const axios = require('axios');
 const { VegaLoader } = require('./src/vegaLoader');
 const {
   DEFAULT_CONFIG,
   FORMATTER_PRESETS,
   encodeConfig,
   decodeConfig,
+  sanitizeCncverseUrl,
 } = require('./src/config');
 const {
   buildManifest,
@@ -17,7 +19,7 @@ const {
   handleStream,
   parseExtraString,
 } = require('./src/stremioHandlers');
-const { registerProxyRoutes } = require('./src/proxy');
+const { registerProxyRoutes, assertSafePublicUrl } = require('./src/proxy');
 const { ProfileStore, isValidProfileId } = require('./src/profileStore');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
@@ -181,6 +183,34 @@ app.delete('/api/profiles/:profileId', (req, res) => {
   res.json({ ok: true });
 });
 
+// Test CNCVerse manifest URL reachability (with SSRF protection)
+app.post('/api/check-cncverse', async (req, res) => {
+  const clean = sanitizeCncverseUrl(req.body && req.body.url);
+  if (!clean) {
+    return res.status(400).json({ error: 'Invalid CNCVerse URL' });
+  }
+  const manifestUrl = /\/manifest\.json$/i.test(clean) ? clean : `${clean}/manifest.json`;
+  try {
+    const safeUrl = await assertSafePublicUrl(manifestUrl);
+    const resp = await axios.get(safeUrl, {
+      timeout: 10000,
+      headers: { Accept: 'application/json', 'User-Agent': 'VegaBridge/1.0' },
+    });
+    const m = resp.data;
+    if (!m || typeof m !== 'object' || !m.id) {
+      return res.status(400).json({ error: 'Valid Stremio manifest not returned' });
+    }
+    res.json({
+      ok: true,
+      name: m.name || 'CNCVerse Bridge',
+      manifestUrl: safeUrl,
+      catalogsCount: Array.isArray(m.catalogs) ? m.catalogs.length : 0,
+    });
+  } catch (err) {
+    res.status(502).json({ error: `Cannot reach URL: ${err.message}` });
+  }
+});
+
 // Legacy stateless encoder (kept for backward compatibility)
 app.post('/api/encode', (req, res) => {
   const token = encodeConfig(req.body || {});
@@ -207,8 +237,9 @@ function registerAddonRoutes(prefix) {
 
   app.get(`${prefix}/catalog/:type/:id.json`, async (req, res) => {
     try {
-      const data = await handleCatalog(loader, req.params.type, req.params.id, {});
-      sendJson(res, data, 300);
+      const { config, isLiveProfile } = resolveRequestConfig(req);
+      const data = await handleCatalog(loader, req.params.type, req.params.id, {}, config);
+      sendJson(res, data, isLiveProfile ? 60 : 300);
     } catch (err) {
       sendJson(res, { metas: [], error: err.message }, 30);
     }
@@ -216,9 +247,10 @@ function registerAddonRoutes(prefix) {
 
   app.get(`${prefix}/catalog/:type/:id/:extra.json`, async (req, res) => {
     try {
+      const { config, isLiveProfile } = resolveRequestConfig(req);
       const extra = parseExtraString(req.params.extra);
-      const data = await handleCatalog(loader, req.params.type, req.params.id, extra);
-      sendJson(res, data, 300);
+      const data = await handleCatalog(loader, req.params.type, req.params.id, extra, config);
+      sendJson(res, data, isLiveProfile ? 60 : 300);
     } catch (err) {
       sendJson(res, { metas: [], error: err.message }, 30);
     }
@@ -226,7 +258,8 @@ function registerAddonRoutes(prefix) {
 
   app.get(`${prefix}/meta/:type/:id.json`, async (req, res) => {
     try {
-      const data = await handleMeta(loader, req.params.type, req.params.id);
+      const { config } = resolveRequestConfig(req);
+      const data = await handleMeta(loader, req.params.type, req.params.id, config);
       sendJson(res, data, 600);
     } catch (err) {
       sendJson(res, { meta: null, error: err.message }, 30);
