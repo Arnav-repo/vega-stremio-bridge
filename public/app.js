@@ -37,8 +37,33 @@
     showToast._t = setTimeout(() => el.classList.remove('show'), 2200);
   }
 
+  const PROFILE_ID_RE = /^p_[a-z0-9]{6,24}$/;
+
   function makeId() {
-    return 'p_' + Math.random().toString(36).slice(2, 9);
+    const bytes = new Uint8Array(6);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < 6; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return 'p_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function makeEditKey() {
+    const bytes = new Uint8Array(16);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function setSyncBadge(mode, text) {
+    const el = $('syncStatus');
+    if (!el) return;
+    el.className = `sync-status ${mode}`;
+    el.textContent = text;
   }
 
   function getActiveProfile() {
@@ -56,32 +81,73 @@
     }
   }
 
-  function loadProfiles(defaults) {
+  function profileConfigPayload(profile) {
+    const { id, editKey, readOnly, ...cfg } = profile;
+    return cfg;
+  }
+
+  async function loadProfiles(defaults) {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
       if (saved && Array.isArray(saved.profiles) && saved.profiles.length > 0) {
-        state.profiles = saved.profiles;
-        state.activeProfileId = saved.activeProfileId || saved.profiles[0].id;
+        state.profiles = saved.profiles.map((p) => ({
+          ...p,
+          id: PROFILE_ID_RE.test(String(p.id || '')) ? p.id : makeId(),
+          editKey: p.editKey || makeEditKey(),
+        }));
+        state.activeProfileId = saved.activeProfileId || state.profiles[0].id;
+        if (!state.profiles.some((p) => p.id === state.activeProfileId)) {
+          state.activeProfileId = state.profiles[0].id;
+        }
       }
     } catch {
       // Ignore parse error
     }
 
     if (state.profiles.length === 0) {
-      state.profiles = [{ id: 'p_main', ...structuredClone(defaults), name: 'Main' }];
-      state.activeProfileId = 'p_main';
+      const firstId = makeId();
+      state.profiles = [{ id: firstId, editKey: makeEditKey(), ...structuredClone(defaults), name: 'Main' }];
+      state.activeProfileId = firstId;
     }
 
-    // If opened with ?cfg=..., import it as a temporary or matching profile
     const params = new URLSearchParams(window.location.search);
+
+    // If opened from /p/:profileId/configure
+    const profileParam = params.get('profile');
+    if (profileParam && PROFILE_ID_RE.test(profileParam)) {
+      const localMatch = state.profiles.find((p) => p.id === profileParam);
+      if (localMatch) {
+        state.activeProfileId = localMatch.id;
+      } else {
+        try {
+          const res = await fetch(`/api/profiles/${encodeURIComponent(profileParam)}`);
+          if (res.ok) {
+            const data = await res.json();
+            state.profiles.push({
+              id: data.id,
+              readOnly: true,
+              ...defaults,
+              ...(data.config || {}),
+            });
+            state.activeProfileId = data.id;
+          }
+        } catch {
+          // Ignore fetch failure
+        }
+      }
+    }
+
+    // Legacy ?cfg=... support
     const cfgParam = params.get('cfg');
     if (cfgParam) {
       try {
         const padded = cfgParam.replace(/-/g, '+').replace(/_/g, '/');
         const raw = JSON.parse(atob(padded));
         if (raw && typeof raw === 'object') {
+          const importedId = makeId();
           const imported = {
-            id: 'p_imported',
+            id: importedId,
+            editKey: makeEditKey(),
             name: raw.n || 'Imported',
             providers: Array.isArray(raw.p) ? raw.p : defaults.providers,
             hiddenCatalogs: Array.isArray(raw.hc) ? raw.hc : [],
@@ -98,10 +164,8 @@
             formatterPreset: raw.fp || 'modern',
             useProxy: raw.px === 1,
           };
-          const idx = state.profiles.findIndex((p) => p.id === 'p_imported');
-          if (idx >= 0) state.profiles[idx] = imported;
-          else state.profiles.push(imported);
-          state.activeProfileId = 'p_imported';
+          state.profiles.push(imported);
+          state.activeProfileId = importedId;
         }
       } catch {
         // Ignore invalid cfg query param
@@ -114,26 +178,50 @@
     saveProfiles();
     updateStats();
     updateFormatterPreview();
+    const profile = getActiveProfile();
+    const liveUrl = `${window.location.origin}/p/${profile.id}/manifest.json`;
+    $('addonUrlInput').value = liveUrl;
+    $('installStremioBtn').href = liveUrl.replace(/^https?:\/\//i, 'stremio://');
+
+    if (profile.readOnly) {
+      setSyncBadge('err', '● View only');
+      return;
+    }
+
+    setSyncBadge('saving', '● Syncing...');
     clearTimeout(state.encodeTimer);
     state.encodeTimer = setTimeout(async () => {
-      const profile = getActiveProfile();
       try {
-        const res = await fetch('/api/encode', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(profile),
+        const res = await fetch(`/api/profiles/${encodeURIComponent(profile.id)}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Edit-Key': profile.editKey || '',
+          },
+          body: JSON.stringify({
+            editKey: profile.editKey || '',
+            config: profileConfigPayload(profile),
+          }),
         });
         const data = await res.json();
+        if (!res.ok) {
+          setSyncBadge('err', '● Locked');
+          if (data && data.error) showToast(data.error);
+          return;
+        }
+        if (data.editKey) {
+          profile.editKey = data.editKey;
+          saveProfiles();
+        }
         if (data.manifestUrl) {
           $('addonUrlInput').value = data.manifestUrl;
           $('installStremioBtn').href = data.stremioUrl;
         }
+        setSyncBadge('ok', '● Synced');
       } catch {
-        // Fallback client-side display
-        $('addonUrlInput').value = `${window.location.origin}/manifest.json`;
-        $('installStremioBtn').href = `stremio://${window.location.host}/manifest.json`;
+        setSyncBadge('err', '● Offline');
       }
-    }, 150);
+    }, 200);
   }
 
   function renderProfiles() {
@@ -151,6 +239,12 @@
         del.title = 'Delete profile';
         del.addEventListener('click', (e) => {
           e.stopPropagation();
+          if (!p.readOnly) {
+            fetch(`/api/profiles/${encodeURIComponent(p.id)}`, {
+              method: 'DELETE',
+              headers: { 'X-Edit-Key': p.editKey || '' },
+            }).catch(() => {});
+          }
           state.profiles = state.profiles.filter((x) => x.id !== p.id);
           if (state.activeProfileId === p.id) state.activeProfileId = state.profiles[0].id;
           renderAll();
@@ -484,7 +578,13 @@
     $('newProfileBtn').addEventListener('click', () => {
       const name = prompt('New profile name (e.g. TV, Hindi, Anime):', `Profile ${state.profiles.length + 1}`);
       if (!name || !name.trim()) return;
-      const np = { ...structuredClone(getActiveProfile()), id: makeId(), name: name.trim().slice(0, 30) };
+      const np = {
+        ...profileConfigPayload(getActiveProfile()),
+        id: makeId(),
+        editKey: makeEditKey(),
+        readOnly: false,
+        name: name.trim().slice(0, 30),
+      };
       state.profiles.push(np);
       state.activeProfileId = np.id;
       renderAll();
@@ -536,7 +636,7 @@
     bindEvents();
     try {
       await fetchProviders();
-      loadProfiles(state.defaults);
+      await loadProfiles(state.defaults);
       renderAll();
     } catch (err) {
       $('providersGrid').innerHTML = `<div class="empty-state">Failed to load providers: ${escapeHtml(err.message)}</div>`;

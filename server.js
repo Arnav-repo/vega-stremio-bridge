@@ -18,6 +18,7 @@ const {
   parseExtraString,
 } = require('./src/stremioHandlers');
 const { registerProxyRoutes } = require('./src/proxy');
+const { ProfileStore, isValidProfileId } = require('./src/profileStore');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -29,6 +30,7 @@ app.use(cors({ origin: '*' }));
 app.use(express.json({ limit: '1mb' }));
 
 const loader = new VegaLoader();
+const profileStore = new ProfileStore();
 
 function getPublicBaseUrl(req) {
   if (PUBLIC_URL) return PUBLIC_URL;
@@ -42,8 +44,33 @@ function sendJson(res, data, maxAgeSec = 120) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   if (maxAgeSec > 0) {
     res.setHeader('Cache-Control', `public, max-age=${maxAgeSec}`);
+  } else {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
   }
   res.json(data);
+}
+
+function resolveRequestConfig(req) {
+  if (req.params.profileId) {
+    const rec = profileStore.getProfile(req.params.profileId);
+    return {
+      config: rec ? rec.config : DEFAULT_CONFIG,
+      idKey: req.params.profileId,
+      isLiveProfile: true,
+    };
+  }
+  if (req.params.cfg) {
+    return {
+      config: decodeConfig(req.params.cfg),
+      idKey: req.params.cfg,
+      isLiveProfile: false,
+    };
+  }
+  return {
+    config: DEFAULT_CONFIG,
+    idKey: '',
+    isLiveProfile: false,
+  };
 }
 
 // Health check (great for UptimeRobot / cron-job.org keep-alive)
@@ -53,6 +80,8 @@ app.get('/health', (_req, res) => {
     status: 'healthy',
     providersTotal: loader.manifest.length,
     providersEnabled: loader.getEnabledProviders().length,
+    profilesCount: profileStore.profiles.size,
+    storageMode: profileStore.storageMode,
     lastSyncAt: loader.lastSyncAt ? new Date(loader.lastSyncAt).toISOString() : null,
     uptimeSec: Math.round(process.uptime()),
   });
@@ -66,6 +95,7 @@ app.get('/api/providers', async (_req, res) => {
       repo: loader.repo,
       branch: loader.branch,
       lastSyncAt: loader.lastSyncAt,
+      storageMode: profileStore.storageMode,
       providers: loader.getAllProviders(),
       defaults: DEFAULT_CONFIG,
       presets: FORMATTER_PRESETS,
@@ -88,6 +118,70 @@ app.post('/api/sync', async (_req, res) => {
   }
 });
 
+// Live Profile APIs (same permanent URL — just like CNCVerse!)
+app.get('/api/profiles/:profileId', (req, res) => {
+  if (!isValidProfileId(req.params.profileId)) {
+    return res.status(400).json({ error: 'Invalid profile ID' });
+  }
+  const rec = profileStore.getProfile(req.params.profileId);
+  if (!rec) return res.status(404).json({ error: 'Profile not found' });
+  const baseUrl = getPublicBaseUrl(req);
+  const manifestUrl = `${baseUrl}/p/${rec.id}/manifest.json`;
+  sendJson(res, {
+    id: rec.id,
+    config: rec.config,
+    updatedAt: rec.updatedAt,
+    manifestUrl,
+    stremioUrl: manifestUrl.replace(/^https?:\/\//i, 'stremio://'),
+  }, 0);
+});
+
+app.post('/api/profiles', (req, res) => {
+  const { id, editKey, config } = req.body || {};
+  const created = profileStore.createProfile(config || req.body || DEFAULT_CONFIG, id, editKey);
+  const baseUrl = getPublicBaseUrl(req);
+  const manifestUrl = `${baseUrl}/p/${created.id}/manifest.json`;
+  res.status(201).json({
+    id: created.id,
+    editKey: created.editKey,
+    config: created.config,
+    updatedAt: created.updatedAt,
+    manifestUrl,
+    stremioUrl: manifestUrl.replace(/^https?:\/\//i, 'stremio://'),
+  });
+});
+
+app.put('/api/profiles/:profileId', (req, res) => {
+  const editKey = req.headers['x-edit-key'] || (req.body && req.body.editKey) || '';
+  const configInput = (req.body && req.body.config) ? req.body.config : req.body;
+  const result = profileStore.updateProfile(req.params.profileId, configInput, editKey);
+  if (result.error) {
+    return res.status(result.status || 400).json({ error: result.error });
+  }
+  const baseUrl = getPublicBaseUrl(req);
+  const manifestUrl = `${baseUrl}/p/${result.profile.id}/manifest.json`;
+  res.json({
+    ok: true,
+    restored: Boolean(result.restored),
+    id: result.profile.id,
+    editKey: result.profile.editKey || undefined,
+    config: result.profile.config,
+    updatedAt: result.profile.updatedAt,
+    manifestUrl,
+    stremioUrl: manifestUrl.replace(/^https?:\/\//i, 'stremio://'),
+  });
+});
+
+app.delete('/api/profiles/:profileId', (req, res) => {
+  const editKey = req.headers['x-edit-key'] || '';
+  const result = profileStore.deleteProfile(req.params.profileId, editKey);
+  if (result.error) {
+    return res.status(result.status || 400).json({ error: result.error });
+  }
+  res.json({ ok: true });
+});
+
+// Legacy stateless encoder (kept for backward compatibility)
 app.post('/api/encode', (req, res) => {
   const token = encodeConfig(req.body || {});
   const baseUrl = getPublicBaseUrl(req);
@@ -99,14 +193,13 @@ app.post('/api/encode', (req, res) => {
 // Optional signed media/HLS proxy
 registerProxyRoutes(app, getPublicBaseUrl);
 
-// Register Stremio Addon Protocol v3 routes (both default & /c/:cfg)
+// Register Stremio Addon Protocol v3 routes (default, live /p/:profileId, and legacy /c/:cfg)
 function registerAddonRoutes(prefix) {
   app.get(`${prefix}/manifest.json`, async (req, res) => {
     try {
-      const cfgToken = req.params.cfg || '';
-      const config = cfgToken ? decodeConfig(cfgToken) : DEFAULT_CONFIG;
-      const manifest = await buildManifest(loader, config, cfgToken);
-      sendJson(res, manifest, 300);
+      const { config, idKey, isLiveProfile } = resolveRequestConfig(req);
+      const manifest = await buildManifest(loader, config, idKey);
+      sendJson(res, manifest, isLiveProfile ? 0 : 300);
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -142,24 +235,27 @@ function registerAddonRoutes(prefix) {
 
   app.get(`${prefix}/stream/:type/:id.json`, async (req, res) => {
     try {
-      const cfgToken = req.params.cfg || '';
-      const config = cfgToken ? decodeConfig(cfgToken) : DEFAULT_CONFIG;
+      const { config, isLiveProfile } = resolveRequestConfig(req);
       const baseUrl = getPublicBaseUrl(req);
       const data = await handleStream(loader, config, req.params.type, req.params.id, baseUrl);
-      sendJson(res, data, 120);
+      sendJson(res, data, isLiveProfile ? 0 : 120);
     } catch (err) {
       sendJson(res, { streams: [], error: err.message }, 30);
     }
   });
 
-  // Redirect Stremio /configure link back to dashboard with current token
+  // Redirect Stremio /configure link back to dashboard with active profile or token
   app.get(`${prefix}/configure`, (req, res) => {
+    if (req.params.profileId) {
+      return res.redirect(`/?profile=${encodeURIComponent(req.params.profileId)}`);
+    }
     const cfgToken = req.params.cfg || '';
     res.redirect(cfgToken ? `/?cfg=${encodeURIComponent(cfgToken)}` : '/');
   });
 }
 
 registerAddonRoutes('');
+registerAddonRoutes('/p/:profileId');
 registerAddonRoutes('/c/:cfg');
 
 // Serve CNCVerse-style mobile web configurator
@@ -169,12 +265,15 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-app.listen(PORT, HOST, () => {
-  console.log(`Vega Stremio Bridge running at http://localhost:${PORT}`);
-  // Warm up provider manifest on boot without blocking server start
-  loader.sync().catch((err) => console.warn('[Boot] Initial sync deferred:', err.message));
-  // Auto-refresh providers every 4 hours
-  setInterval(() => {
-    loader.sync(true).catch((err) => console.warn('[Cron] Refresh failed:', err.message));
-  }, 4 * 60 * 60 * 1000).unref();
-});
+(async () => {
+  await profileStore.init();
+  app.listen(PORT, HOST, () => {
+    console.log(`Vega Stremio Bridge running at http://localhost:${PORT}`);
+    // Warm up provider manifest on boot without blocking server start
+    loader.sync().catch((err) => console.warn('[Boot] Initial sync deferred:', err.message));
+    // Auto-refresh providers every 4 hours
+    setInterval(() => {
+      loader.sync(true).catch((err) => console.warn('[Cron] Refresh failed:', err.message));
+    }, 4 * 60 * 60 * 1000).unref();
+  });
+})();
