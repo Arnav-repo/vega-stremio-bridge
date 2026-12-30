@@ -65,7 +65,7 @@ const DEFAULT_CONFIG = {
   formatterPreset: 'modern',
   useProxy: false,
   cncverseUrl: '',
-  catalogMode: 'unified', // 'unified' (TMDB/IMDb style + all providers) | 'providers' (per-provider rows)
+  catalogMode: 'providers', // 'providers' (default per-provider rows) | 'unified' (optional TMDB/IMDb style)
   showCncCatalog: true,
 };
 
@@ -93,7 +93,7 @@ function normalizeConfig(input) {
   const formatterPreset = FORMATTER_PRESETS[src.formatterPreset] ? src.formatterPreset : 'modern';
   const groupBy = ['default', 'provider', 'quality'].includes(src.groupBy) ? src.groupBy : 'default';
   const sortBy = ['quality', 'size', 'provider'].includes(src.sortBy) ? src.sortBy : 'quality';
-  const catalogMode = ['unified', 'providers'].includes(src.catalogMode) ? src.catalogMode : 'unified';
+  const catalogMode = ['unified', 'providers'].includes(src.catalogMode) ? src.catalogMode : 'providers';
 
   return {
     name: String(src.name || 'Main').trim().slice(0, 40) || 'Main',

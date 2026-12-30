@@ -261,7 +261,7 @@ async function buildManifest(loader, config, configToken) {
 
   const catalogs = [];
   if (config.enableCatalogs) {
-    const mode = config.catalogMode || 'unified';
+    const mode = config.catalogMode || 'providers';
 
     if (mode === 'unified') {
       // Clean TMDB/IMDb-style catalogs (real tt... IDs -> tapping Play pulls ALL enabled providers!)
@@ -302,7 +302,7 @@ async function buildManifest(loader, config, configToken) {
         });
       }
     } else {
-      // Legacy per-provider catalog rows
+      // Default per-provider catalog rows (VMovies, MoviesDrive, 4khdHub, HDHub4u, CNCVerse, etc.)
       const entries = await Promise.all(
         activeProviders.slice(0, 18).map(async (p) => {
           if (p.value === 'cncverse' && !config.cncverseUrl) {
@@ -344,9 +344,9 @@ async function buildManifest(loader, config, configToken) {
     id: configToken
       ? `org.vegabridge.${configToken.slice(0, 16).replace(/[^a-zA-Z0-9]/g, '')}`
       : 'org.vegabridge.default',
-    version: '1.1.0',
+    version: '1.1.1',
     name: `Vega Bridge${profileTag}`,
-    description: `${activeProviders.length} active Vega providers combined under universal IMDb/TMDB catalogs for Stremio & Nuvio`,
+    description: `${activeProviders.length} active Vega providers bridged for Stremio & Nuvio (auto-syncing from ${loader.repo})`,
     logo: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png',
     resources: [
       'catalog',
@@ -430,12 +430,12 @@ async function handleCatalog(loader, type, id, extra, config = null) {
     }
 
     loader.recordHealth(providerValue, true, Date.now() - start);
-    const useUniversal = !config || config.catalogMode !== 'providers';
+    // Only promote CNCVerse posts to universal tt... IDs so playing from CNCVerse shows ALL providers!
+    const useUniversal = providerValue === 'cncverse' || (config && config.catalogMode === 'unified');
     const metas = (Array.isArray(posts) ? posts : [])
       .filter((p) => p && p.title && p.link)
       .slice(0, 40)
       .map((p) => {
-        // Promote posts with IMDb IDs to universal tt... IDs so tapping Play pulls ALL providers!
         const imdbId = useUniversal ? extractPostImdbId(p) : '';
         return {
           id: imdbId || encodeLinkId(providerValue, p.link),

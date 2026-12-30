@@ -272,7 +272,7 @@
       labels.length === 1 ? labels[0] : `${labels[0]} → ${labels[labels.length - 1]}`;
     $('statCamSub').textContent = profile.blockCam ? 'CAM blocked' : 'All links';
 
-    const mode = profile.catalogMode || 'unified';
+    const mode = profile.catalogMode || 'providers';
     $('statCatalogs').textContent = profile.enableCatalogs ? 'ON' : 'OFF';
     if (!profile.enableCatalogs) {
       $('statCatalogsSub').textContent = 'Streams only';
@@ -481,7 +481,7 @@
     const heading = $('catalogsHeading');
     const sub = $('catalogsSub');
 
-    const mode = profile.catalogMode || 'unified';
+    const mode = profile.catalogMode || 'providers';
     if (modeEl) modeEl.value = mode;
     if (cncCheck) cncCheck.checked = profile.showCncCatalog !== false;
     if (cncRow) cncRow.style.display = mode === 'unified' ? 'flex' : 'none';
