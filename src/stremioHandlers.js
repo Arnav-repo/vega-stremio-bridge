@@ -302,11 +302,10 @@ async function buildManifest(loader, config, configToken) {
         });
       }
     } else {
-      // Default per-provider catalog rows (VMovies, MoviesDrive, 4khdHub, HDHub4u, etc.)
-      // CNCVerse uses Cinemeta movies/series with real tt... IDs so tapping Play pulls ALL providers!
+      // Default per-provider catalog rows (VMovies, MoviesDrive, 4khdHub, HDHub4u, CNCVerse, etc.)
       const entries = await Promise.all(
         activeProviders.slice(0, 18).map(async (p) => {
-          if (p.value === 'cncverse') {
+          if (p.value === 'cncverse' && !config.cncverseUrl) {
             return { p, info: { catalog: [], genres: [] } };
           }
           const info = await loader.getProviderCatalogInfo(p.value, config);
@@ -316,30 +315,7 @@ async function buildManifest(loader, config, configToken) {
 
       for (const { p, info } of entries) {
         if (hiddenSet.has(p.value)) continue;
-        if (p.value === 'cncverse') {
-          const cncGenreOptions = ['Popular', 'New', 'Top Rated', ...UNIVERSAL_GENRES];
-          catalogs.push({
-            type: 'movie',
-            id: 'vega_cncverse',
-            name: 'CNCVerse',
-            extra: [
-              { name: 'genre', options: cncGenreOptions, isRequired: false },
-              { name: 'search', isRequired: false },
-              { name: 'skip', isRequired: false },
-            ],
-          });
-          catalogs.push({
-            type: 'series',
-            id: 'vega_cncverse',
-            name: 'CNCVerse',
-            extra: [
-              { name: 'genre', options: cncGenreOptions, isRequired: false },
-              { name: 'search', isRequired: false },
-              { name: 'skip', isRequired: false },
-            ],
-          });
-          continue;
-        }
+        if (p.value === 'cncverse' && !config.cncverseUrl) continue;
         const genreOptions = [
           ...(info.catalog || []),
           ...(info.genres || []),
@@ -368,7 +344,7 @@ async function buildManifest(loader, config, configToken) {
     id: configToken
       ? `org.vegabridge.${configToken.slice(0, 16).replace(/[^a-zA-Z0-9]/g, '')}`
       : 'org.vegabridge.default',
-    version: '1.1.3',
+    version: '1.2.0',
     name: `Vega Bridge${profileTag}`,
     description: `${activeProviders.length} active Vega providers bridged for Stremio & Nuvio (auto-syncing from ${loader.repo})`,
     logo: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png',
@@ -388,7 +364,7 @@ async function buildManifest(loader, config, configToken) {
 }
 
 async function handleCatalog(loader, type, id, extra, config = null) {
-  // Handle unified TMDB/IMDb-style catalogs first
+  // Handle optional unified TMDB/IMDb-style catalogs
   const uniDef = UNIVERSAL_CATALOGS.find((c) => c.id === id);
   if (uniDef) {
     return handleUniversalCatalog(uniDef, extra);
@@ -396,25 +372,10 @@ async function handleCatalog(loader, type, id, extra, config = null) {
 
   await loader.sync();
   const providerValue = String(id || '').replace(/^vega_/, '');
-
-  // CNCVerse catalog always uses Cinemeta (real tt... IDs -> tapping any title returns ALL providers!)
-  if (providerValue === 'cncverse') {
-    const mediaType = type === 'series' ? 'series' : 'movie';
-    const rawGenre = extra.genre ? String(extra.genre).trim() : '';
-    const gLower = rawGenre.toLowerCase();
-    let feed = 'top';
-    let filterGenre = '';
-    if (gLower === 'new') feed = 'year';
-    else if (gLower === 'top rated') feed = 'imdbRating';
-    else if (gLower && gLower !== 'popular') filterGenre = rawGenre;
-
-    return handleUniversalCatalog(
-      { id: `cnc_${mediaType}_${feed}`, type: mediaType, feed },
-      { ...extra, genre: filterGenre }
-    );
-  }
-
   if (!loader.getProviderMeta(providerValue)) {
+    return { metas: [] };
+  }
+  if (providerValue === 'cncverse' && !(config && config.cncverseUrl)) {
     return { metas: [] };
   }
 
@@ -428,41 +389,49 @@ async function handleCatalog(loader, type, id, extra, config = null) {
   if (cached) return cached;
 
   const start = Date.now();
+  const timeoutMs = providerValue === 'cncverse' ? 35000 : 12000;
   try {
     const postsMod = await loader.loadModule(providerValue, 'posts');
     const ctx = loader.createProviderContext(providerValue, config);
     let posts = [];
 
     if (search && typeof postsMod.getSearchPosts === 'function') {
-      posts = await loader.runWithTimeout((signal) =>
-        postsMod.getSearchPosts({
-          searchQuery: search,
-          page,
-          providerValue,
-          signal,
-          providerContext: ctx,
-        })
+      posts = await loader.runWithTimeout(
+        (signal) =>
+          postsMod.getSearchPosts({
+            searchQuery: search,
+            page,
+            providerValue,
+            signal,
+            providerContext: ctx,
+          }),
+        timeoutMs
       );
     } else if (typeof postsMod.getPosts === 'function') {
       let filter = '';
       const info = await loader.getProviderCatalogInfo(providerValue, config);
       const allFilters = [...(info.catalog || []), ...(info.genres || [])].filter(
-        (item) => item && item.filter !== '__setup__' && !String(item.filter || '').includes('__setup__')
+        (item) => item && !String(item.filter || '').includes('__setup__')
       );
       if (genre) {
         const match = allFilters.find(
           (item) => String(item.title).toLowerCase() === genre.toLowerCase()
         );
         if (match && match.filter !== undefined) filter = match.filter;
+      } else if (providerValue === 'cncverse' && allFilters.length > 0 && allFilters[0].filter) {
+        // CNCVerse requires a non-empty filter (type|id); default to its first real catalog
+        filter = allFilters[0].filter;
       }
-      posts = await loader.runWithTimeout((signal) =>
-        postsMod.getPosts({
-          filter,
-          page,
-          providerValue,
-          signal,
-          providerContext: ctx,
-        })
+      posts = await loader.runWithTimeout(
+        (signal) =>
+          postsMod.getPosts({
+            filter,
+            page,
+            providerValue,
+            signal,
+            providerContext: ctx,
+          }),
+        timeoutMs
       );
     }
 
@@ -483,7 +452,9 @@ async function handleCatalog(loader, type, id, extra, config = null) {
       });
 
     const result = { metas };
-    catalogCache.set(cacheKey, result);
+    if (metas.length > 0) {
+      catalogCache.set(cacheKey, result);
+    }
     return result;
   } catch (err) {
     loader.recordHealth(providerValue, false, Date.now() - start, err.message);
@@ -500,13 +471,15 @@ async function getProviderMeta(loader, providerValue, link, config = null) {
   const metaMod = await loader.loadModule(providerValue, 'meta');
   if (typeof metaMod.getMeta !== 'function') return null;
   const ctx = loader.createProviderContext(providerValue, config);
-  const info = await loader.runWithTimeout((signal) =>
-    metaMod.getMeta({
-      link,
-      provider: providerValue,
-      signal,
-      providerContext: ctx,
-    })
+  const info = await loader.runWithTimeout(
+    (signal) =>
+      metaMod.getMeta({
+        link,
+        provider: providerValue,
+        signal,
+        providerContext: ctx,
+      }),
+    providerValue === 'cncverse' ? 35000 : 12000
   );
   if (info) metaCache.set(cacheKey, info);
   return info;
@@ -610,7 +583,7 @@ async function resolveStreamsFromLink(loader, providerValue, providerName, link,
         signal,
         providerContext: ctx,
       }),
-    11000
+    providerValue === 'cncverse' ? 35000 : 11000
   );
   if (!Array.isArray(res)) return [];
   return res.map((s) => ({
