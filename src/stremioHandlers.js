@@ -442,9 +442,10 @@ async function handleCatalog(loader, type, id, extra, config = null) {
       .slice(0, 40)
       .map((p) => {
         const imdbId = useUniversal ? extractPostImdbId(p) : '';
+        const isSeriesLink = /^series\|/i.test(String(p.link || ''));
         return {
           id: imdbId || encodeLinkId(providerValue, p.link),
-          type: p.type === 'series' ? 'series' : type || 'movie',
+          type: p.type === 'series' || isSeriesLink ? 'series' : type || 'movie',
           name: p.title,
           poster: p.image || undefined,
           description: p.description || p.tag || undefined,
@@ -532,31 +533,65 @@ async function handleMeta(loader, type, id, config = null) {
     // Build episode list if series has linkList
     if (metaType === 'series' && Array.isArray(info.linkList) && info.linkList.length > 0) {
       const videos = [];
-      let epIdx = 1;
+      let epMod = null;
+      let epFallbackIdx = 1;
       for (let sIdx = 0; sIdx < info.linkList.length; sIdx += 1) {
         const entry = info.linkList[sIdx];
         if (!entry) continue;
-        const seasonNum = sIdx + 1;
+        const seasonNum = Number(entry.seasonNumber) || (sIdx + 1);
         if (Array.isArray(entry.directLinks) && entry.directLinks.length > 0) {
           for (let eIdx = 0; eIdx < entry.directLinks.length; eIdx += 1) {
             const dl = entry.directLinks[eIdx];
             if (!dl || !dl.link) continue;
+            const epNum = Number(dl.episodeNumber) || (eIdx + 1);
             videos.push({
               id: encodeLinkId(providerValue, dl.link, dl.type || 'series'),
-              title: dl.title || `Episode ${eIdx + 1}`,
+              title: dl.title || `Episode ${epNum}`,
               season: seasonNum,
-              episode: eIdx + 1,
+              episode: epNum,
               released: new Date(0).toISOString(),
             });
           }
         } else if (entry.episodesLink) {
-          videos.push({
-            id: encodeLinkId(providerValue, entry.episodesLink, 'epList'),
-            title: entry.title || `Season ${seasonNum}`,
-            season: seasonNum,
-            episode: epIdx++,
-            released: new Date(0).toISOString(),
-          });
+          let expanded = false;
+          if (sIdx < 4) {
+            try {
+              if (!epMod) epMod = await loader.loadModule(providerValue, 'episodes');
+              if (epMod && typeof epMod.getEpisodes === 'function') {
+                const ctx = loader.createProviderContext(providerValue, config);
+                const eps = await loader.runWithTimeout(
+                  (signal) => epMod.getEpisodes({ url: entry.episodesLink, signal, providerContext: ctx }),
+                  providerValue === 'cncverse' ? 25000 : 10000
+                );
+                if (Array.isArray(eps) && eps.length > 0) {
+                  expanded = true;
+                  for (let eIdx = 0; eIdx < eps.length; eIdx += 1) {
+                    const ep = eps[eIdx];
+                    if (!ep || !ep.link) continue;
+                    const epNum = Number(ep.episodeNumber) || (eIdx + 1);
+                    videos.push({
+                      id: encodeLinkId(providerValue, ep.link, 'series'),
+                      title: ep.title || `Episode ${epNum}`,
+                      season: Number(ep.seasonNumber) || seasonNum,
+                      episode: epNum,
+                      released: new Date(0).toISOString(),
+                    });
+                  }
+                }
+              }
+            } catch {
+              // Fall back to single season placeholder if episode list cannot be expanded
+            }
+          }
+          if (!expanded) {
+            videos.push({
+              id: encodeLinkId(providerValue, entry.episodesLink, 'epList'),
+              title: entry.title || `Season ${seasonNum}`,
+              season: seasonNum,
+              episode: epFallbackIdx++,
+              released: new Date(0).toISOString(),
+            });
+          }
         }
       }
       if (videos.length > 0) meta.videos = videos;
@@ -751,13 +786,15 @@ async function handleStream(loader, config, type, id, publicBaseUrl) {
     if (!parsed) return { streams: [] };
     const { providerValue, link, extra } = parsed;
     const pMeta = loader.getProviderMeta(providerValue) || { displayName: providerValue };
+    const start = Date.now();
     try {
       let raw = [];
       if (extra === 'epList') {
         const epMod = await loader.loadModule(providerValue, 'episodes');
         const ctx = loader.createProviderContext(providerValue, config);
-        const eps = await loader.runWithTimeout((signal) =>
-          epMod.getEpisodes({ url: link, signal, providerContext: ctx })
+        const eps = await loader.runWithTimeout(
+          (signal) => epMod.getEpisodes({ url: link, signal, providerContext: ctx }),
+          providerValue === 'cncverse' ? 35000 : 12000
         );
         const firstEp = Array.isArray(eps) && eps[0];
         if (firstEp && firstEp.link) {
@@ -772,8 +809,11 @@ async function handleStream(loader, config, type, id, publicBaseUrl) {
         }
       }
       const enriched = await enrichStreamsWithProbe(raw);
-      return { streams: filterAndFormatStreams(enriched, config, { signProxyUrl }) };
+      const formatted = filterAndFormatStreams(enriched, config, { signProxyUrl });
+      loader.recordHealth(providerValue, true, Date.now() - start);
+      return { streams: formatted };
     } catch (err) {
+      loader.recordHealth(providerValue, false, Date.now() - start, err.message);
       console.warn(`[Stream:vega] ${providerValue} failed:`, err.message);
       return { streams: [] };
     }
