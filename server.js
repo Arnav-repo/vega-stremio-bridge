@@ -219,7 +219,8 @@ function registerAddonRoutes(prefix, sourceFilter = 'all') {
   app.get(`${prefix}/manifest.json`, async (req, res) => {
     try {
       const { config, idKey, isLiveProfile } = resolveRequestConfig(req);
-      const manifest = await buildManifest(loader, config, idKey, eclipsiaLoader, sourceFilter);
+      const baseUrl = getPublicBaseUrl(req);
+      const manifest = await buildManifest(loader, config, idKey, eclipsiaLoader, sourceFilter, baseUrl);
       sendJson(res, manifest, isLiveProfile ? 0 : 300);
     } catch (err) {
       res.status(500).json({ error: err.message });

@@ -300,8 +300,9 @@ async function handleUniversalCatalog(uniDef, extra) {
 
 const VEGA_LOGO = 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png';
 const ECLIPSIA_LOGO = 'https://eclipsia.dpdns.org/logo.png';
+const DEFAULT_BRIDGE_LOGO = 'https://raw.githubusercontent.com/Arnav-repo/vega-stremio-bridge/main/public/bridge-logo.png';
 
-async function buildManifest(loader, config, configToken, eclipsiaLoader = null, sourceFilter = 'all') {
+async function buildManifest(loader, config, configToken, eclipsiaLoader = null, sourceFilter = 'all', publicBaseUrl = '') {
   await loader.sync();
   if (eclipsiaLoader) await eclipsiaLoader.sync().catch(() => {});
   const enabledSet = new Set(config.providers || []);
@@ -376,7 +377,7 @@ async function buildManifest(loader, config, configToken, eclipsiaLoader = null,
   if (sourceFilter === 'eclipsia') {
     return {
       id: `${baseId}.eclipsia`,
-      version: '1.4.1',
+      version: '1.4.2',
       name: `Eclipsia${profileTag}`,
       description: `${activeEclipsia.length} active Eclipsia sources for Stremio & Nuvio`,
       logo: ECLIPSIA_LOGO,
@@ -396,7 +397,7 @@ async function buildManifest(loader, config, configToken, eclipsiaLoader = null,
   if (sourceFilter === 'vega') {
     return {
       id: `${baseId}.vega`,
-      version: '1.4.1',
+      version: '1.4.2',
       name: `Vega${profileTag}`,
       description: `${activeProviders.length} active Vega providers for Stremio & Nuvio`,
       logo: VEGA_LOGO,
@@ -415,14 +416,17 @@ async function buildManifest(loader, config, configToken, eclipsiaLoader = null,
     };
   }
 
+  const bridgeLogo = publicBaseUrl
+    ? `${String(publicBaseUrl).replace(/\/+$/, '')}/bridge-logo.png`
+    : DEFAULT_BRIDGE_LOGO;
   const totalActive = activeProviders.length + activeEclipsia.length;
   const ecSuffix = activeEclipsia.length > 0 ? ` + ${activeEclipsia.length} Eclipsia` : '';
   return {
     id: baseId,
-    version: '1.4.1',
+    version: '1.4.2',
     name: `Vega Bridge${profileTag}`,
     description: `${totalActive} active sources (${activeProviders.length} Vega${ecSuffix}) bridged for Stremio & Nuvio`,
-    logo: VEGA_LOGO,
+    logo: bridgeLogo,
     resources: [
       'catalog',
       { name: 'meta', types: ['movie', 'series'], idPrefixes: ['tt', 'vega:'] },
