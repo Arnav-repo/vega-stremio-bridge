@@ -38,14 +38,14 @@ const TECH_TAG_PATTERNS = [
   { label: 'ESub', re: /(?:^|[\s._\-(\[{])(esub|esubs|msub|msubs)(?:$|[\s._\-)\]}])/i },
 ];
 
-function detectQuality(rawText) {
+function detectQuality(rawText, options = {}) {
   const text = String(rawText || '');
   if (/(?:^|[\s._\-(\[{/])(2160p?|4k|uhd)(?:$|[\s._\-)\]}])/i.test(text)) return '2160p';
   if (/(?:^|[\s._\-(\[{/])(1080p?|fhd|full[\s._-]*hd)(?:$|[\s._\-)\]}])/i.test(text)) return '1080p';
   if (/(?:^|[\s._\-(\[{/])(720p?)(?:$|[\s._\-)\]}])/i.test(text)) return '720p';
   if (/(?:^|[\s._\-(\[{/])(480p?|sd)(?:$|[\s._\-)\]}])/i.test(text)) return '480p';
   if (/(?:^|[\s._\-(\[{/])(360p?|240p?)(?:$|[\s._\-)\]}])/i.test(text)) return '360p';
-  if (/(?:^|[\s._\-(\[{/])hd(?:$|[\s._\-)\]}])/i.test(text)) return '720p';
+  if (!options.strict && /(?:^|[\s._\-(\[{/])hd(?:$|[\s._\-)\]}])/i.test(text)) return '720p';
   return 'unknown';
 }
 
@@ -119,10 +119,10 @@ function enrichStream(item) {
     .filter(Boolean)
     .join(' ');
 
-  // Prefer explicit quality from filename/metadata first, avoid generic server word "HD"
+  // Prefer explicit resolution from real CDN filename first (some provider pages swap entry labels)
   let quality = 'unknown';
-  if (item.quality) quality = detectQuality(String(item.quality));
-  if (quality === 'unknown' && filename) quality = detectQuality(filename);
+  if (filename) quality = detectQuality(filename, { strict: true });
+  if (quality === 'unknown' && item.quality) quality = detectQuality(String(item.quality));
   if (quality === 'unknown' && item.titleHint) quality = detectQuality(item.titleHint);
   if (quality === 'unknown') quality = detectQuality(combined);
 
