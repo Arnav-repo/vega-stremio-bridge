@@ -298,20 +298,25 @@ async function handleUniversalCatalog(uniDef, extra) {
   }
 }
 
-async function buildManifest(loader, config, configToken, eclipsiaLoader = null) {
+const VEGA_LOGO = 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png';
+const ECLIPSIA_LOGO = 'https://eclipsia.dpdns.org/logo.png';
+
+async function buildManifest(loader, config, configToken, eclipsiaLoader = null, sourceFilter = 'all') {
   await loader.sync();
   if (eclipsiaLoader) await eclipsiaLoader.sync().catch(() => {});
   const enabledSet = new Set(config.providers || []);
   const hiddenSet = new Set(config.hiddenCatalogs || []);
-  const activeProviders = loader
-    .getAllProviders()
-    .filter((p) => enabledSet.has(p.value));
-  const activeEclipsia = eclipsiaLoader
-    ? eclipsiaLoader.getAllProviders().filter((p) => enabledSet.has(p.value))
-    : [];
+  const activeProviders =
+    sourceFilter === 'eclipsia'
+      ? []
+      : loader.getAllProviders().filter((p) => enabledSet.has(p.value));
+  const activeEclipsia =
+    sourceFilter === 'vega' || !eclipsiaLoader
+      ? []
+      : eclipsiaLoader.getAllProviders().filter((p) => enabledSet.has(p.value));
 
   const catalogs = [];
-  if (config.enableCatalogs) {
+  if (config.enableCatalogs && sourceFilter !== 'eclipsia') {
     const mode = config.catalogMode || 'providers';
 
     if (mode === 'unified') {
@@ -364,16 +369,60 @@ async function buildManifest(loader, config, configToken, eclipsiaLoader = null)
   }
 
   const profileTag = config.name && config.name !== 'Main' ? ` (${config.name})` : '';
+  const baseId = configToken
+    ? `org.vegabridge.${configToken.slice(0, 16).replace(/[^a-zA-Z0-9]/g, '')}`
+    : 'org.vegabridge.default';
+
+  if (sourceFilter === 'eclipsia') {
+    return {
+      id: `${baseId}.eclipsia`,
+      version: '1.4.1',
+      name: `Eclipsia${profileTag}`,
+      description: `${activeEclipsia.length} active Eclipsia sources for Stremio & Nuvio`,
+      logo: ECLIPSIA_LOGO,
+      resources: [
+        { name: 'stream', types: ['movie', 'series'], idPrefixes: ['tt'] },
+      ],
+      types: ['movie', 'series'],
+      idPrefixes: ['tt'],
+      catalogs: [],
+      behaviorHints: {
+        configurable: true,
+        configurationRequired: false,
+      },
+    };
+  }
+
+  if (sourceFilter === 'vega') {
+    return {
+      id: `${baseId}.vega`,
+      version: '1.4.1',
+      name: `Vega${profileTag}`,
+      description: `${activeProviders.length} active Vega providers for Stremio & Nuvio`,
+      logo: VEGA_LOGO,
+      resources: [
+        'catalog',
+        { name: 'meta', types: ['movie', 'series'], idPrefixes: ['tt', 'vega:'] },
+        { name: 'stream', types: ['movie', 'series'], idPrefixes: ['tt', 'vega:'] },
+      ],
+      types: ['movie', 'series'],
+      idPrefixes: ['tt', 'vega:'],
+      catalogs,
+      behaviorHints: {
+        configurable: true,
+        configurationRequired: false,
+      },
+    };
+  }
+
   const totalActive = activeProviders.length + activeEclipsia.length;
   const ecSuffix = activeEclipsia.length > 0 ? ` + ${activeEclipsia.length} Eclipsia` : '';
   return {
-    id: configToken
-      ? `org.vegabridge.${configToken.slice(0, 16).replace(/[^a-zA-Z0-9]/g, '')}`
-      : 'org.vegabridge.default',
-    version: '1.4.0',
+    id: baseId,
+    version: '1.4.1',
     name: `Vega Bridge${profileTag}`,
     description: `${totalActive} active sources (${activeProviders.length} Vega${ecSuffix}) bridged for Stremio & Nuvio`,
-    logo: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png',
+    logo: VEGA_LOGO,
     resources: [
       'catalog',
       { name: 'meta', types: ['movie', 'series'], idPrefixes: ['tt', 'vega:'] },
@@ -833,6 +882,14 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
       const info = await getProviderMeta(loader, providerValue, candidate.post.link).catch(() => null);
       if (!info) continue;
 
+      // Skip wrong movie/series type (e.g. Harry Potter 2011 movie on S1E2 series request)
+      const infoType = String(info.type || '').toLowerCase();
+      if (
+        (mediaType === 'series' && infoType === 'movie') ||
+        (mediaType === 'movie' && infoType === 'series')
+      ) {
+        continue;
+      }
       // Skip wrong movie/series when both IDs are known (e.g. "Stranger Things: Tales from '85" vs "Stranger Things")
       if (targetImdbId && info.imdbId && /^tt\d+$/i.test(String(info.imdbId))) {
         if (String(info.imdbId).toLowerCase() !== String(targetImdbId).toLowerCase()) {

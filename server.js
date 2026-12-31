@@ -198,12 +198,28 @@ app.post('/api/encode', (req, res) => {
 // Optional signed media/HLS proxy
 registerProxyRoutes(app, getPublicBaseUrl);
 
-// Register Stremio Addon Protocol v3 routes (default, live /p/:profileId, and legacy /c/:cfg)
-function registerAddonRoutes(prefix) {
+function filterConfigForSource(config, sourceFilter) {
+  if (sourceFilter === 'vega') {
+    return {
+      ...config,
+      providers: (config.providers || []).filter((p) => !String(p).startsWith('ec_')),
+    };
+  }
+  if (sourceFilter === 'eclipsia') {
+    return {
+      ...config,
+      providers: (config.providers || []).filter((p) => String(p).startsWith('ec_')),
+    };
+  }
+  return config;
+}
+
+// Register Stremio Addon Protocol v3 routes (combined, Vega-branded, Eclipsia-branded)
+function registerAddonRoutes(prefix, sourceFilter = 'all') {
   app.get(`${prefix}/manifest.json`, async (req, res) => {
     try {
       const { config, idKey, isLiveProfile } = resolveRequestConfig(req);
-      const manifest = await buildManifest(loader, config, idKey, eclipsiaLoader);
+      const manifest = await buildManifest(loader, config, idKey, eclipsiaLoader, sourceFilter);
       sendJson(res, manifest, isLiveProfile ? 0 : 300);
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -212,8 +228,9 @@ function registerAddonRoutes(prefix) {
 
   app.get(`${prefix}/catalog/:type/:id.json`, async (req, res) => {
     try {
+      if (sourceFilter === 'eclipsia') return sendJson(res, { metas: [] }, 300);
       const { config, isLiveProfile } = resolveRequestConfig(req);
-      const data = await handleCatalog(loader, req.params.type, req.params.id, {}, config);
+      const data = await handleCatalog(loader, req.params.type, req.params.id, {}, filterConfigForSource(config, sourceFilter));
       sendJson(res, data, isLiveProfile ? 60 : 300);
     } catch (err) {
       sendJson(res, { metas: [], error: err.message }, 30);
@@ -222,9 +239,10 @@ function registerAddonRoutes(prefix) {
 
   app.get(`${prefix}/catalog/:type/:id/:extra.json`, async (req, res) => {
     try {
+      if (sourceFilter === 'eclipsia') return sendJson(res, { metas: [] }, 300);
       const { config, isLiveProfile } = resolveRequestConfig(req);
       const extra = parseExtraString(req.params.extra);
-      const data = await handleCatalog(loader, req.params.type, req.params.id, extra, config);
+      const data = await handleCatalog(loader, req.params.type, req.params.id, extra, filterConfigForSource(config, sourceFilter));
       sendJson(res, data, isLiveProfile ? 60 : 300);
     } catch (err) {
       sendJson(res, { metas: [], error: err.message }, 30);
@@ -233,7 +251,7 @@ function registerAddonRoutes(prefix) {
 
   app.get(`${prefix}/meta/:type/:id.json`, async (req, res) => {
     try {
-      const { config } = resolveRequestConfig(req);
+      if (sourceFilter === 'eclipsia') return sendJson(res, { meta: null }, 300);
       const data = await handleMeta(loader, req.params.type, req.params.id);
       sendJson(res, data, 600);
     } catch (err) {
@@ -245,7 +263,8 @@ function registerAddonRoutes(prefix) {
     try {
       const { config, isLiveProfile } = resolveRequestConfig(req);
       const baseUrl = getPublicBaseUrl(req);
-      const data = await handleStream(loader, config, req.params.type, req.params.id, baseUrl, eclipsiaLoader);
+      const scopedConfig = filterConfigForSource(config, sourceFilter);
+      const data = await handleStream(loader, scopedConfig, req.params.type, req.params.id, baseUrl, eclipsiaLoader);
       sendJson(res, data, isLiveProfile ? 0 : 120);
     } catch (err) {
       sendJson(res, { streams: [], error: err.message }, 30);
@@ -262,9 +281,16 @@ function registerAddonRoutes(prefix) {
   });
 }
 
-registerAddonRoutes('');
-registerAddonRoutes('/p/:profileId');
-registerAddonRoutes('/c/:cfg');
+// Mount branded split routes before root wildcards so paths stay unambiguous
+registerAddonRoutes('/p/:profileId/vega', 'vega');
+registerAddonRoutes('/p/:profileId/eclipsia', 'eclipsia');
+registerAddonRoutes('/p/:profileId', 'all');
+registerAddonRoutes('/c/:cfg/vega', 'vega');
+registerAddonRoutes('/c/:cfg/eclipsia', 'eclipsia');
+registerAddonRoutes('/c/:cfg', 'all');
+registerAddonRoutes('/vega', 'vega');
+registerAddonRoutes('/eclipsia', 'eclipsia');
+registerAddonRoutes('', 'all');
 
 // Serve CNCVerse-style mobile web configurator
 app.use(express.static(path.join(__dirname, 'public')));

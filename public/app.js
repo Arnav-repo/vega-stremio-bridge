@@ -727,6 +727,26 @@
       }
     });
 
+    const copyBranded = async (suffix, label) => {
+      const base = $('addonUrlInput').value.replace(/\/manifest\.json$/i, '');
+      const url = `${base}/${suffix}/manifest.json`;
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch {
+        const tmp = document.createElement('input');
+        tmp.value = url;
+        document.body.appendChild(tmp);
+        tmp.select();
+        document.execCommand('copy');
+        tmp.remove();
+      }
+      showToast(`${label} link copied!`);
+    };
+    const vLogoBtn = $('copyVegaLogoBtn');
+    const eLogoBtn = $('copyEclipsiaLogoBtn');
+    if (vLogoBtn) vLogoBtn.addEventListener('click', () => copyBranded('vega', 'Vega Logo'));
+    if (eLogoBtn) eLogoBtn.addEventListener('click', () => copyBranded('eclipsia', 'Eclipsia Logo'));
+
     // Sync providers
     $('syncBtn').addEventListener('click', async () => {
       const btn = $('syncBtn');
