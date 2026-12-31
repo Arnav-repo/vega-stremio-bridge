@@ -5,8 +5,9 @@ const NodeCache = require('node-cache');
 const { COMMON_HEADERS } = require('./vegaLoader');
 
 const probeCache = new NodeCache({ stdTTL: 60 * 60, checkperiod: 300 }); // 1h cache
-const PROBE_TIMEOUT_MS = 3000;
-const MAX_PROBED_STREAMS = 24;
+const PROBE_TIMEOUT_MS = 2000;
+const MAX_PROBED_STREAMS = 18;
+const MAX_TOTAL_PROBE_MS = 2500;
 
 function parseContentDispositionFilename(header) {
   if (!header || typeof header !== 'string') return '';
@@ -81,15 +82,37 @@ function getCacheKey(rawUrl) {
   }
 }
 
+const EXPLICIT_QUALITY_RE = /(?:^|[\s._\-(\[{/])(2160p?|4k|uhd|1080p?|fhd|720p?|480p?|360p?)(?:$|[\s._\-)\]}])/i;
+const EXPLICIT_SIZE_RE = /\d+(?:\.\d+)?\s*(?:gb|mb|gib|mib)\b/i;
+
+function hasSufficientMetadata(stream, urlFilename) {
+  if (stream.sizeBytes && stream.sizeBytes > 0) return true;
+  const metaText = [urlFilename, stream.filename, stream.titleHint, stream.quality, stream.tag]
+    .filter(Boolean)
+    .join(' ');
+  const hasQuality = EXPLICIT_QUALITY_RE.test(metaText);
+  const hasSize = EXPLICIT_SIZE_RE.test(metaText);
+  if (hasQuality && hasSize) return true;
+  // Eclipsia scrapers typically supply quality/size directly; skip slow extra CDN probes for them
+  if (String(stream.providerValue || '').startsWith('ec_') && (hasQuality || hasSize)) {
+    return true;
+  }
+  return false;
+}
+
 async function probeSingleStream(stream) {
   const url = stream && stream.link;
   if (!url || !/^https?:\/\//i.test(url)) return {};
 
   const urlFilename = extractFilenameFromUrl(url);
   const typeLower = String(stream.type || '').toLowerCase();
-  // Skip probing live/HLS playlists (no single Content-Length)
-  if (typeLower.includes('m3u8') || /\.m3u8(\?|$)/i.test(url)) {
-    return { filename: urlFilename, sizeBytes: 0 };
+  // Skip probing live/HLS playlists (no single Content-Length) or streams with full metadata
+  if (
+    typeLower.includes('m3u8') ||
+    /\.m3u8(\?|$)/i.test(url) ||
+    hasSufficientMetadata(stream, urlFilename)
+  ) {
+    return { filename: urlFilename, sizeBytes: stream.sizeBytes || 0 };
   }
 
   const cacheKey = getCacheKey(url);
@@ -158,11 +181,28 @@ async function probeSingleStream(stream) {
 async function enrichStreamsWithProbe(rawStreams) {
   if (!Array.isArray(rawStreams) || rawStreams.length === 0) return rawStreams;
   const toProbe = rawStreams.slice(0, MAX_PROBED_STREAMS);
-  const results = await Promise.allSettled(toProbe.map((s) => probeSingleStream(s)));
+  const partialResults = new Array(toProbe.length).fill(null);
+
+  const allProbes = Promise.allSettled(
+    toProbe.map((s, idx) =>
+      probeSingleStream(s).then((info) => {
+        partialResults[idx] = info;
+        return info;
+      })
+    )
+  );
+  let timerId = null;
+  await Promise.race([
+    allProbes,
+    new Promise((resolve) => {
+      timerId = setTimeout(resolve, MAX_TOTAL_PROBE_MS);
+    }),
+  ]);
+  if (timerId) clearTimeout(timerId);
 
   return rawStreams.map((s, idx) => {
     const urlFilename = extractFilenameFromUrl(s && s.link);
-    const probed = idx < results.length && results[idx].status === 'fulfilled' ? results[idx].value : null;
+    const probed = idx < partialResults.length ? partialResults[idx] : null;
     return {
       ...s,
       filename: (probed && probed.filename) || s.filename || urlFilename || '',
