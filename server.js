@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('path');
+const zlib = require('zlib');
 const express = require('express');
 const cors = require('cors');
 const { VegaLoader } = require('./src/vegaLoader');
@@ -24,11 +25,48 @@ const { ProfileStore, isValidProfileId } = require('./src/profileStore');
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC_URL = (process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const RATE_LIMIT_MAX = Math.max(20, parseInt(process.env.RATE_LIMIT_MAX || '120', 10) || 120);
+const RATE_LIMIT_STREAM_MAX = Math.max(10, parseInt(process.env.RATE_LIMIT_STREAM_MAX || '30', 10) || 30);
 
 const app = express();
 app.set('trust proxy', true);
 app.use(cors({ origin: '*' }));
 app.use(express.json({ limit: '1mb' }));
+
+// Lightweight memory-safe per-IP rate limiter (protects Render Free CPU/RAM from abuse)
+const rateBuckets = new Map();
+const RATE_SKIP_RE = /^\/(?:health$|styles\.css$|app\.js$|bridge-logo\.png$|favicon\.ico$)/i;
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, b] of rateBuckets.entries()) {
+    if (now >= b.resetAt) rateBuckets.delete(k);
+  }
+}, 2 * 60 * 1000).unref();
+
+app.use((req, res, next) => {
+  if (RATE_SKIP_RE.test(req.path)) return next();
+  const rawIp = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || 'unknown');
+  const ip = rawIp.split(',')[0].trim();
+  const isHeavy = req.path.includes('/stream/') || req.path === '/api/sync';
+  const bucketKey = `${isHeavy ? 'h' : 'g'}:${ip}`;
+  const limit = isHeavy ? RATE_LIMIT_STREAM_MAX : RATE_LIMIT_MAX;
+  const now = Date.now();
+  let bucket = rateBuckets.get(bucketKey);
+  if (!bucket || now >= bucket.resetAt) {
+    bucket = { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
+    rateBuckets.set(bucketKey, bucket);
+  }
+  bucket.count += 1;
+  if (bucket.count > limit) {
+    const retrySec = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+    res.setHeader('Retry-After', String(retrySec));
+    return res.status(429).json({
+      error: `Too many requests. Please wait ${retrySec}s and try again.`,
+    });
+  }
+  next();
+});
 
 const loader = new VegaLoader();
 const eclipsiaLoader = new EclipsiaLoader();
@@ -49,7 +87,21 @@ function sendJson(res, data, maxAgeSec = 120) {
   } else {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
   }
-  res.json(data);
+  const raw = Buffer.from(JSON.stringify(data), 'utf8');
+  const acceptEnc = String((res.req && res.req.headers && res.req.headers['accept-encoding']) || '');
+  if (raw.length >= 1024 && /\bgzip\b/i.test(acceptEnc)) {
+    return zlib.gzip(raw, (err, gz) => {
+      if (err) {
+        return res.send(raw);
+      }
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(gz.length));
+      return res.end(gz);
+    });
+  }
+  res.setHeader('Content-Length', String(raw.length));
+  res.end(raw);
 }
 
 function resolveRequestConfig(req) {
