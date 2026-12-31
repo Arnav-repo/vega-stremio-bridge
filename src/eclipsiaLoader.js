@@ -6,7 +6,7 @@ const axios = require('axios');
 const DEFAULT_ECLIPSIA_MANIFEST =
   process.env.ECLIPSIA_MANIFEST_URL || 'https://plugin.eclipsia.dpdns.org/manifest.json';
 const REFRESH_INTERVAL_MS = parseInt(process.env.ECLIPSIA_REFRESH_MS || '', 10) || 4 * 60 * 60 * 1000;
-const REQUEST_TIMEOUT_MS = parseInt(process.env.ECLIPSIA_TIMEOUT_MS || '', 10) || 12000;
+const REQUEST_TIMEOUT_MS = parseInt(process.env.ECLIPSIA_TIMEOUT_MS || '', 10) || 16000;
 
 function stripZeroWidth(s) {
   return String(s || '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').trim();

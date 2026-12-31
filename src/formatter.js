@@ -259,8 +259,15 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
     const sizeText = s.sizeText ? `💾 ${s.sizeText}` : '';
     const tagsText = tagsList.length > 0 ? tagsList.join(' · ') : '';
 
+    const isEclipsia = String(s.providerValue || '').startsWith('ec_');
+    const rawProvider = s.providerName || s.providerValue || 'Vega';
+    const providerLabel =
+      isEclipsia && helpers.sourceFilter !== 'eclipsia' && !/eclipsia/i.test(rawProvider)
+        ? `Eclipsia · ${rawProvider}`
+        : rawProvider;
+
     const vars = {
-      provider: s.providerName || s.providerValue || 'Vega',
+      provider: providerLabel,
       quality: qualityLabel,
       server: s.server || 'Direct',
       title: s.displayTitle || s.titleHint || s.server || 'Stream',
@@ -275,7 +282,10 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
       tagsLine: tagsText ? `🏷 ${tagsText}` : '',
     };
 
-    const name = applyTemplate(preset.nameTemplate, vars) || `${vars.provider} · ${qualityLabel}`;
+    let name = applyTemplate(preset.nameTemplate, vars) || `${vars.provider} · ${qualityLabel}`;
+    if (isEclipsia) {
+      name = name.replace(/^⚡\s*/, '🌙 ');
+    }
     const title = applyTemplate(preset.descTemplate, vars) || vars.server;
 
     const hasHeaders = s.headers && typeof s.headers === 'object' && Object.keys(s.headers).length > 0;

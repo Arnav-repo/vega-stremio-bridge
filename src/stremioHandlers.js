@@ -926,9 +926,11 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
   }
 }
 
-async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoader = null) {
+async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoader = null, sourceFilter = 'all') {
   await loader.sync();
-  if (eclipsiaLoader) await eclipsiaLoader.sync().catch(() => {});
+  if (eclipsiaLoader) {
+    await eclipsiaLoader.sync(eclipsiaLoader.manifest.length === 0).catch(() => {});
+  }
   const signProxyUrl = (u, h, t) => createSignedProxyUrl(publicBaseUrl, u, h, t);
 
   // Case 1: Custom Vega ID
@@ -968,7 +970,7 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
         }
       }
       const enriched = await enrichStreamsWithProbe(raw);
-      const formatted = filterAndFormatStreams(enriched, config, { signProxyUrl });
+      const formatted = filterAndFormatStreams(enriched, config, { signProxyUrl, sourceFilter });
       loader.recordHealth(providerValue, true, Date.now() - start);
       return { streams: formatted };
     } catch (err) {
@@ -985,49 +987,73 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
   const season = parts[1] ? parseInt(parts[1], 10) : null;
   const episode = parts[2] ? parseInt(parts[2], 10) : null;
 
-  const rawCacheKey = `imdb:${type}:${id}:${(config.providers || []).slice().sort().join(',')}`;
-  let rawStreams = streamCache.get(rawCacheKey);
+  const requested = Array.isArray(config.providers) ? config.providers : [];
+  const cachedStreams = [];
+  const missingVega = [];
+  const missingEclipsia = [];
 
-  if (!rawStreams) {
-    const meta = await fetchCinemeta(type, imdbId);
-    if (!meta || !meta.name) return { streams: [] };
-
-    const activeVega = (config.providers || [])
-      .filter((pv) => !String(pv).startsWith('ec_'))
-      .map((pv) => loader.getProviderMeta(pv))
-      .filter(Boolean);
-
-    const activeEclipsia = eclipsiaLoader && meta.tmdbId
-      ? (config.providers || [])
-          .filter((pv) => String(pv).startsWith('ec_'))
-          .filter((pv) => Boolean(eclipsiaLoader.getProviderMeta(pv)))
-      : [];
-
-    const tasks = [
-      ...activeVega.map((p) =>
-        fetchRawStreamsForProvider(loader, p, meta.name, meta.year, type, season, episode, imdbId)
-      ),
-      ...activeEclipsia.map((pv) =>
-        eclipsiaLoader.fetchStreams(pv, meta.tmdbId, type, season, episode)
-      ),
-    ];
-
-    const results = await Promise.allSettled(tasks);
-
-    const collected = [];
-    for (const r of results) {
-      if (r.status === 'fulfilled' && Array.isArray(r.value)) {
-        collected.push(...r.value);
-      }
+  for (const pv of requested) {
+    const key = `p:${pv}:${type}:${id}`;
+    const hit = streamCache.get(key);
+    if (hit) {
+      cachedStreams.push(...hit);
+    } else if (String(pv).startsWith('ec_')) {
+      missingEclipsia.push(pv);
+    } else {
+      missingVega.push(pv);
     }
-    rawStreams = await enrichStreamsWithProbe(collected);
-    if (rawStreams.length > 0) {
-      streamCache.set(rawCacheKey, rawStreams);
+  }
+
+  const newlyFetched = [];
+  if (missingVega.length > 0 || missingEclipsia.length > 0) {
+    const meta = await fetchCinemeta(type, imdbId);
+    if (meta && meta.name) {
+      const activeVega = missingVega
+        .map((pv) => loader.getProviderMeta(pv))
+        .filter(Boolean);
+
+      const activeEclipsia = eclipsiaLoader && meta.tmdbId
+        ? missingEclipsia.filter((pv) => Boolean(eclipsiaLoader.getProviderMeta(pv)))
+        : [];
+
+      const tasks = [
+        ...activeVega.map(async (p) => {
+          const list = await fetchRawStreamsForProvider(loader, p, meta.name, meta.year, type, season, episode, imdbId);
+          return { pv: p.value, list };
+        }),
+        ...activeEclipsia.map(async (pv) => {
+          const list = await eclipsiaLoader.fetchStreams(pv, meta.tmdbId, type, season, episode);
+          return { pv, list };
+        }),
+      ];
+
+      const results = await Promise.allSettled(tasks);
+      const rawNew = [];
+      for (const r of results) {
+        if (r.status === 'fulfilled' && r.value && Array.isArray(r.value.list) && r.value.list.length > 0) {
+          rawNew.push(...r.value.list);
+        }
+      }
+
+      const enrichedNew = await enrichStreamsWithProbe(rawNew);
+      // Cache each provider's non-empty result independently so flaky runs never poison combined Vega Bridge
+      const grouped = new Map();
+      for (const s of enrichedNew) {
+        if (!s || !s.providerValue) continue;
+        if (!grouped.has(s.providerValue)) grouped.set(s.providerValue, []);
+        grouped.get(s.providerValue).push(s);
+      }
+      for (const [pv, list] of grouped.entries()) {
+        if (list.length > 0) {
+          streamCache.set(`p:${pv}:${type}:${id}`, list);
+        }
+      }
+      newlyFetched.push(...enrichedNew);
     }
   }
 
   return {
-    streams: filterAndFormatStreams(rawStreams, config, { signProxyUrl }),
+    streams: filterAndFormatStreams([...cachedStreams, ...newlyFetched], config, { signProxyUrl, sourceFilter }),
   };
 }
 

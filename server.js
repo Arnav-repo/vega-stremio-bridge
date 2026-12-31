@@ -265,7 +265,7 @@ function registerAddonRoutes(prefix, sourceFilter = 'all') {
       const { config, isLiveProfile } = resolveRequestConfig(req);
       const baseUrl = getPublicBaseUrl(req);
       const scopedConfig = filterConfigForSource(config, sourceFilter);
-      const data = await handleStream(loader, scopedConfig, req.params.type, req.params.id, baseUrl, eclipsiaLoader);
+      const data = await handleStream(loader, scopedConfig, req.params.type, req.params.id, baseUrl, eclipsiaLoader, sourceFilter);
       sendJson(res, data, isLiveProfile ? 0 : 120);
     } catch (err) {
       sendJson(res, { streams: [], error: err.message }, 30);
