@@ -97,7 +97,7 @@ Open `http://localhost:8080` in your browser, or install:
 | `VEGA_HTTP_TIMEOUT_MS` | `12000` | Vega upstream request timeout in ms |
 | `ECLIPSIA_MANIFEST_URL` | `https://plugin.eclipsia.dpdns.org/manifest.json` | Manifest URL for Eclipsia scrapers |
 | `ECLIPSIA_REFRESH_MS` | `14400000` (4h) | Eclipsia auto-sync interval in ms |
-| `ECLIPSIA_TIMEOUT_MS` | `16000` | Eclipsia scraper timeout in ms |
+| `ECLIPSIA_TIMEOUT_MS` | `18000` | Eclipsia scraper timeout in ms |
 | `FLARESOLVERR_URL` | *(empty)* | Optional FlareSolverr URL for Cloudflare-protected Vega hosts |
 
 ### Persistent Profile Storage (Optional)

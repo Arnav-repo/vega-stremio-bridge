@@ -7,7 +7,7 @@ const axios = require('axios');
 const DEFAULT_ECLIPSIA_MANIFEST =
   process.env.ECLIPSIA_MANIFEST_URL || 'https://plugin.eclipsia.dpdns.org/manifest.json';
 const REFRESH_INTERVAL_MS = parseInt(process.env.ECLIPSIA_REFRESH_MS || '', 10) || 4 * 60 * 60 * 1000;
-const REQUEST_TIMEOUT_MS = parseInt(process.env.ECLIPSIA_TIMEOUT_MS || '', 10) || 12000;
+const REQUEST_TIMEOUT_MS = parseInt(process.env.ECLIPSIA_TIMEOUT_MS || '', 10) || 18000;
 
 function combineSignals(parentSignal, childSignal) {
   if (!parentSignal) return childSignal;
@@ -269,13 +269,14 @@ class EclipsiaLoader {
     const start = Date.now();
     const controller = new AbortController();
     let timedOut = false;
-    const timerId = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, REQUEST_TIMEOUT_MS);
+    let timerId = null;
 
     try {
       const getStreams = await this.loadScraper(providerValue);
+      timerId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, REQUEST_TIMEOUT_MS);
       const res = await this.fetchStore.run({ signal: controller.signal }, () =>
         Promise.race([
           Promise.resolve().then(() =>
