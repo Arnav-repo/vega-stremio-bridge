@@ -305,6 +305,42 @@
     $('statFormat').textContent = preset ? preset.label.replace('Vega ', '') : 'Modern';
   }
 
+  const LANG_LABEL_MAP = {
+    en: 'English',
+    hi: 'Hindi',
+    ta: 'Tamil',
+    te: 'Telugu',
+    ml: 'Malayalam',
+    kn: 'Kannada',
+    bn: 'Bengali',
+    pa: 'Punjabi',
+    ja: 'Japanese',
+    jp: 'Japanese',
+    ko: 'Korean',
+    kr: 'Korean',
+    zh: 'Chinese',
+    fr: 'French',
+    it: 'Italian',
+    es: 'Spanish',
+    pt: 'Portuguese',
+    ar: 'Arabic',
+  };
+
+  function formatProviderLangs(langs) {
+    if (!Array.isArray(langs) || langs.length === 0) return [];
+    const out = [];
+    const seen = new Set();
+    for (const raw of langs) {
+      const code = String(raw || '').toLowerCase().trim();
+      if (!code) continue;
+      const label = LANG_LABEL_MAP[code] || code.toUpperCase();
+      if (seen.has(label)) continue;
+      seen.add(label);
+      out.push({ code, label });
+    }
+    return out;
+  }
+
   function renderProviders() {
     const profile = getActiveProfile();
     const activeSet = new Set(profile.providers);
@@ -318,9 +354,10 @@
       ) {
         return false;
       }
+      const langNames = formatProviderLangs(p.langs).map((l) => l.label).join(' ');
       if (
         q &&
-        !`${p.displayName} ${p.value} ${p.type} ${p.description || ''}`.toLowerCase().includes(q)
+        !`${p.displayName} ${p.value} ${p.type} ${p.description || ''} ${langNames}`.toLowerCase().includes(q)
       ) {
         return false;
       }
@@ -347,6 +384,17 @@
         ? `<img src="${escapeHtml(p.icon)}" alt="" loading="lazy" onerror="this.parentElement.textContent='${escapeHtml(p.displayName.charAt(0).toUpperCase())}'" />`
         : escapeHtml(p.displayName.charAt(0).toUpperCase());
 
+      const langList = formatProviderLangs(p.langs);
+      const langsHtml =
+        p.source === 'eclipsia' && langList.length > 0
+          ? `<div class="p-langs">${langList
+              .map(
+                (l) =>
+                  `<span class="p-lang-tag${l.label === 'Hindi' ? ' lang-hi' : ''}">${escapeHtml(l.label)}</span>`
+              )
+              .join('')}</div>`
+          : '';
+
       card.innerHTML = `
         <div class="p-icon">${iconHtml}</div>
         <div class="p-body">
@@ -357,6 +405,7 @@
             <span>v${escapeHtml(p.version)}</span>
             ${p.disabled ? '<span>· off</span>' : ''}
           </div>
+          ${langsHtml}
         </div>
         <div class="p-check">${enabled ? '✓' : ''}</div>
       `;
