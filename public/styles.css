@@ -332,34 +332,43 @@ h3 {
 @media (min-width: 520px) {
   .install-actions { flex-direction: row; }
 }
-.split-logo-row {
+.dual-addon-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+}
+.dual-addon-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dual-addon-head img {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+.dual-addon-head .sync-status {
+  margin-left: auto;
+}
+.dual-addon-card input[type="text"] {
+  width: 100%;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 11.5px;
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.dual-addon-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
-}
-.btn-split {
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid var(--border);
-  color: var(--text);
-  font-size: 12.5px;
-  font-weight: 600;
-  padding: 9px 10px;
-  border-radius: var(--radius-sm);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  cursor: pointer;
-}
-.btn-split:hover {
-  border-color: var(--border-focus);
-  background: rgba(255, 255, 255, 0.08);
-}
-.btn-split img {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  object-fit: cover;
 }
 .hint-text {
   margin: 0;

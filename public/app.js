@@ -191,14 +191,21 @@
     saveProfiles();
   }
 
+  function setDualUrls(origin, profileId) {
+    const vegaUrl = `${origin}/p/${profileId}/vega/manifest.json`;
+    const eclipsiaUrl = `${origin}/p/${profileId}/eclipsia/manifest.json`;
+    $('vegaUrlInput').value = vegaUrl;
+    $('installVegaBtn').href = vegaUrl.replace(/^https?:\/\//i, 'stremio://');
+    $('eclipsiaUrlInput').value = eclipsiaUrl;
+    $('installEclipsiaBtn').href = eclipsiaUrl.replace(/^https?:\/\//i, 'stremio://');
+  }
+
   function scheduleEncode() {
     saveProfiles();
     updateStats();
     updateFormatterPreview();
     const profile = getActiveProfile();
-    const liveUrl = `${window.location.origin}/p/${profile.id}/manifest.json`;
-    $('addonUrlInput').value = liveUrl;
-    $('installStremioBtn').href = liveUrl.replace(/^https?:\/\//i, 'stremio://');
+    setDualUrls(window.location.origin, profile.id);
 
     if (profile.readOnly) {
       setSyncBadge('err', '● View only');
@@ -230,9 +237,11 @@
           profile.editKey = data.editKey;
           saveProfiles();
         }
-        if (data.manifestUrl) {
-          $('addonUrlInput').value = data.manifestUrl;
-          $('installStremioBtn').href = data.stremioUrl;
+        if (data.vegaManifestUrl && data.eclipsiaManifestUrl) {
+          $('vegaUrlInput').value = data.vegaManifestUrl;
+          $('installVegaBtn').href = data.vegaManifestUrl.replace(/^https?:\/\//i, 'stremio://');
+          $('eclipsiaUrlInput').value = data.eclipsiaManifestUrl;
+          $('installEclipsiaBtn').href = data.eclipsiaManifestUrl.replace(/^https?:\/\//i, 'stremio://');
         }
         setSyncBadge('ok', '● Synced');
       } catch {
@@ -714,38 +723,21 @@
       showToast(`Created "${np.name}"`);
     });
 
-    // Copy URL
-    $('copyUrlBtn').addEventListener('click', async () => {
-      const val = $('addonUrlInput').value;
+    const copyInputUrl = async (inputId, label) => {
+      const el = $(inputId);
+      const val = el ? el.value : '';
       try {
         await navigator.clipboard.writeText(val);
-        showToast('Addon link copied! Paste in Stremio / Nuvio.');
       } catch {
-        $('addonUrlInput').select();
-        document.execCommand('copy');
-        showToast('Addon link copied!');
+        if (el) {
+          el.select();
+          document.execCommand('copy');
+        }
       }
-    });
-
-    const copyBranded = async (suffix, label) => {
-      const base = $('addonUrlInput').value.replace(/\/manifest\.json$/i, '');
-      const url = `${base}/${suffix}/manifest.json`;
-      try {
-        await navigator.clipboard.writeText(url);
-      } catch {
-        const tmp = document.createElement('input');
-        tmp.value = url;
-        document.body.appendChild(tmp);
-        tmp.select();
-        document.execCommand('copy');
-        tmp.remove();
-      }
-      showToast(`${label} link copied!`);
+      showToast(`${label} link copied! Paste in Nuvio / Stremio.`);
     };
-    const vLogoBtn = $('copyVegaLogoBtn');
-    const eLogoBtn = $('copyEclipsiaLogoBtn');
-    if (vLogoBtn) vLogoBtn.addEventListener('click', () => copyBranded('vega', 'Vega Logo'));
-    if (eLogoBtn) eLogoBtn.addEventListener('click', () => copyBranded('eclipsia', 'Eclipsia Logo'));
+    $('copyVegaBtn').addEventListener('click', () => copyInputUrl('vegaUrlInput', 'Vega'));
+    $('copyEclipsiaBtn').addEventListener('click', () => copyInputUrl('eclipsiaUrlInput', 'Eclipsia'));
 
     // Sync providers
     $('syncBtn').addEventListener('click', async () => {

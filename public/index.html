@@ -68,31 +68,33 @@
       </div>
 
       <div class="install-box">
-        <div class="url-preview-wrap">
-          <span class="url-badge">LIVE PROFILE URL</span>
-          <span id="syncStatus" class="sync-status ok">● Synced</span>
-          <input id="addonUrlInput" type="text" readonly value="Generating..." />
+        <div class="dual-addon-card">
+          <div class="dual-addon-head">
+            <img src="https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png" alt="Vega" />
+            <span class="url-badge">VEGA</span>
+            <span id="syncStatus" class="sync-status ok">● Synced</span>
+          </div>
+          <input id="vegaUrlInput" type="text" readonly value="Generating..." />
+          <div class="dual-addon-actions">
+            <a id="installVegaBtn" href="#" class="btn btn-primary btn-sm">🚀 Install</a>
+            <button id="copyVegaBtn" class="btn btn-secondary btn-sm">📋 Copy Link</button>
+          </div>
         </div>
-        <div class="install-actions">
-          <a id="installStremioBtn" href="#" class="btn btn-primary btn-lg">
-            🚀 Install in Stremio
-          </a>
-          <button id="copyUrlBtn" class="btn btn-secondary btn-lg">
-            📋 Copy Link
-          </button>
+
+        <div class="dual-addon-card">
+          <div class="dual-addon-head">
+            <img src="https://eclipsia.dpdns.org/logo.png" alt="Eclipsia" />
+            <span class="url-badge">ECLIPSIA</span>
+          </div>
+          <input id="eclipsiaUrlInput" type="text" readonly value="Generating..." />
+          <div class="dual-addon-actions">
+            <a id="installEclipsiaBtn" href="#" class="btn btn-primary btn-sm">🚀 Install</a>
+            <button id="copyEclipsiaBtn" class="btn btn-secondary btn-sm">📋 Copy Link</button>
+          </div>
         </div>
-        <div class="split-logo-row">
-          <button id="copyVegaLogoBtn" class="btn btn-split">
-            <img src="https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png" alt="" />
-            Vega Logo Link
-          </button>
-          <button id="copyEclipsiaLogoBtn" class="btn btn-split">
-            <img src="https://eclipsia.dpdns.org/logo.png" alt="" />
-            Eclipsia Logo Link
-          </button>
-        </div>
+
         <p class="hint-text">
-          <strong>Alag logos chahiye?</strong> Nuvio/Stremio 1 addon par 1 hi logo dikhata hai — upar ke <strong>Vega Logo Link</strong> aur <strong>Eclipsia Logo Link</strong> dono add kar lo! Sab changes <strong>same links</strong> par auto-sync honge.
+          Bas <strong>1 baar</strong> dono install karo! Dashboard mein jo bhi provider ya filter change karoge, <strong>same links</strong> par Nuvio / Stremio mein apne aap sync ho jayega.
         </p>
       </div>
     </section>

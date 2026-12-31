@@ -145,14 +145,15 @@ app.post('/api/profiles', (req, res) => {
   const { id, editKey, config } = req.body || {};
   const created = profileStore.createProfile(config || req.body || DEFAULT_CONFIG, id, editKey);
   const baseUrl = getPublicBaseUrl(req);
-  const manifestUrl = `${baseUrl}/p/${created.id}/manifest.json`;
+  const vegaManifestUrl = `${baseUrl}/p/${created.id}/vega/manifest.json`;
+  const eclipsiaManifestUrl = `${baseUrl}/p/${created.id}/eclipsia/manifest.json`;
   res.status(201).json({
     id: created.id,
     editKey: created.editKey,
     config: created.config,
     updatedAt: created.updatedAt,
-    manifestUrl,
-    stremioUrl: manifestUrl.replace(/^https?:\/\//i, 'stremio://'),
+    vegaManifestUrl,
+    eclipsiaManifestUrl,
   });
 });
 
@@ -164,7 +165,8 @@ app.put('/api/profiles/:profileId', (req, res) => {
     return res.status(result.status || 400).json({ error: result.error });
   }
   const baseUrl = getPublicBaseUrl(req);
-  const manifestUrl = `${baseUrl}/p/${result.profile.id}/manifest.json`;
+  const vegaManifestUrl = `${baseUrl}/p/${result.profile.id}/vega/manifest.json`;
+  const eclipsiaManifestUrl = `${baseUrl}/p/${result.profile.id}/eclipsia/manifest.json`;
   res.json({
     ok: true,
     restored: Boolean(result.restored),
@@ -172,8 +174,8 @@ app.put('/api/profiles/:profileId', (req, res) => {
     editKey: result.profile.editKey || undefined,
     config: result.profile.config,
     updatedAt: result.profile.updatedAt,
-    manifestUrl,
-    stremioUrl: manifestUrl.replace(/^https?:\/\//i, 'stremio://'),
+    vegaManifestUrl,
+    eclipsiaManifestUrl,
   });
 });
 
@@ -190,9 +192,11 @@ app.delete('/api/profiles/:profileId', (req, res) => {
 app.post('/api/encode', (req, res) => {
   const token = encodeConfig(req.body || {});
   const baseUrl = getPublicBaseUrl(req);
-  const manifestUrl = `${baseUrl}/c/${token}/manifest.json`;
-  const stremioUrl = manifestUrl.replace(/^https?:\/\//i, 'stremio://');
-  res.json({ token, manifestUrl, stremioUrl });
+  res.json({
+    token,
+    vegaManifestUrl: `${baseUrl}/c/${token}/vega/manifest.json`,
+    eclipsiaManifestUrl: `${baseUrl}/c/${token}/eclipsia/manifest.json`,
+  });
 });
 
 // Optional signed media/HLS proxy
@@ -214,13 +218,12 @@ function filterConfigForSource(config, sourceFilter) {
   return config;
 }
 
-// Register Stremio Addon Protocol v3 routes (combined, Vega-branded, Eclipsia-branded)
-function registerAddonRoutes(prefix, sourceFilter = 'all') {
+// Register Stremio Addon Protocol v3 routes (Vega and Eclipsia ONLY — combined Vega Bridge removed)
+function registerAddonRoutes(prefix, sourceFilter) {
   app.get(`${prefix}/manifest.json`, async (req, res) => {
     try {
       const { config, idKey, isLiveProfile } = resolveRequestConfig(req);
-      const baseUrl = getPublicBaseUrl(req);
-      const manifest = await buildManifest(loader, config, idKey, eclipsiaLoader, sourceFilter, baseUrl);
+      const manifest = await buildManifest(loader, config, idKey, eclipsiaLoader, sourceFilter);
       sendJson(res, manifest, isLiveProfile ? 0 : 300);
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -282,16 +285,28 @@ function registerAddonRoutes(prefix, sourceFilter = 'all') {
   });
 }
 
-// Mount branded split routes before root wildcards so paths stay unambiguous
+// Mount ONLY Vega and Eclipsia addon endpoints
 registerAddonRoutes('/p/:profileId/vega', 'vega');
 registerAddonRoutes('/p/:profileId/eclipsia', 'eclipsia');
-registerAddonRoutes('/p/:profileId', 'all');
 registerAddonRoutes('/c/:cfg/vega', 'vega');
 registerAddonRoutes('/c/:cfg/eclipsia', 'eclipsia');
-registerAddonRoutes('/c/:cfg', 'all');
 registerAddonRoutes('/vega', 'vega');
 registerAddonRoutes('/eclipsia', 'eclipsia');
-registerAddonRoutes('', 'all');
+
+// Keep configure redirects on base profile URLs
+app.get('/p/:profileId/configure', (req, res) =>
+  res.redirect(`/?profile=${encodeURIComponent(req.params.profileId)}`)
+);
+app.get('/c/:cfg/configure', (req, res) =>
+  res.redirect(`/?cfg=${encodeURIComponent(req.params.cfg)}`)
+);
+
+// Explicit notice for removed combined Vega Bridge manifest URLs
+app.get(['/manifest.json', '/p/:profileId/manifest.json', '/c/:cfg/manifest.json'], (_req, res) => {
+  res.status(404).json({
+    error: 'Combined Vega Bridge addon has been removed. Use /vega/manifest.json and /eclipsia/manifest.json instead.',
+  });
+});
 
 // Serve CNCVerse-style mobile web configurator
 app.use(express.static(path.join(__dirname, 'public')));

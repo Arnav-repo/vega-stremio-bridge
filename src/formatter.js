@@ -260,11 +260,7 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
     const tagsText = tagsList.length > 0 ? tagsList.join(' · ') : '';
 
     const isEclipsia = String(s.providerValue || '').startsWith('ec_');
-    const rawProvider = s.providerName || s.providerValue || 'Vega';
-    const providerLabel =
-      isEclipsia && helpers.sourceFilter !== 'eclipsia' && !/eclipsia/i.test(rawProvider)
-        ? `Eclipsia · ${rawProvider}`
-        : rawProvider;
+    const providerLabel = s.providerName || s.providerValue || (isEclipsia ? 'Eclipsia' : 'Vega');
 
     const vars = {
       provider: providerLabel,
