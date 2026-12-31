@@ -69,6 +69,7 @@ class VegaLoader {
     this.manifestMap = new Map();
     this.urls = {};
     this.moduleCache = new Map(); // key: `${provider}:${file}` -> { exports, loadedAt, version }
+    this.loadPromises = new Map(); // key: `${provider}:${file}` -> Promise<exports>
     this.catalogMetaCache = new Map(); // key: provider -> { catalog, genres, loadedAt }
     this.providerHealth = new Map(); // key: provider -> { status, lastError, lastOkAt, lastLatencyMs }
     this.lastSyncAt = 0;
@@ -176,12 +177,13 @@ class VegaLoader {
     return this.manifestMap.get(providerValue) || null;
   }
 
-  recordHealth(providerValue, ok, latencyMs, errorMsg = '') {
+  recordHealth(providerValue, ok, latencyMs, errorMsg = '', count = null) {
     const prev = this.providerHealth.get(providerValue) || {};
     this.providerHealth.set(providerValue, {
       status: ok ? 'online' : 'error',
       lastLatencyMs: latencyMs,
       lastOkAt: ok ? Date.now() : prev.lastOkAt || null,
+      lastCount: count !== null ? count : prev.lastCount ?? null,
       lastError: ok ? '' : String(errorMsg || '').slice(0, 180),
       updatedAt: Date.now(),
     });
@@ -313,15 +315,26 @@ class VegaLoader {
       return cached.exports;
     }
 
-    const fileUrl = this.getProviderRawUrl(`dist/${providerValue}/${moduleName}.js`);
-    const res = await this.http.get(fileUrl, { responseType: 'text', timeout: 10000 });
-    const compiled = this.compileBundle(String(res.data), `${providerValue}/${moduleName}.js`);
-    this.moduleCache.set(cacheKey, {
-      exports: compiled,
-      loadedAt: Date.now(),
-      version: meta ? meta.version : 'unknown',
+    if (this.loadPromises.has(cacheKey)) {
+      return this.loadPromises.get(cacheKey);
+    }
+
+    const promise = (async () => {
+      const fileUrl = this.getProviderRawUrl(`dist/${providerValue}/${moduleName}.js`);
+      const res = await this.http.get(fileUrl, { responseType: 'text', timeout: 10000 });
+      const compiled = this.compileBundle(String(res.data), `${providerValue}/${moduleName}.js`);
+      this.moduleCache.set(cacheKey, {
+        exports: compiled,
+        loadedAt: Date.now(),
+        version: meta ? meta.version : 'unknown',
+      });
+      return compiled;
+    })().finally(() => {
+      this.loadPromises.delete(cacheKey);
     });
-    return compiled;
+
+    this.loadPromises.set(cacheKey, promise);
+    return promise;
   }
 
   async getProviderCatalogInfo(providerValue) {
@@ -355,11 +368,19 @@ class VegaLoader {
 
   async runWithTimeout(fn, timeoutMs = REQUEST_TIMEOUT_MS) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let timer = null;
     try {
-      return await fn(controller.signal);
+      return await Promise.race([
+        Promise.resolve().then(() => fn(controller.signal)),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new Error('timeout'));
+          }, timeoutMs);
+        }),
+      ]);
     } finally {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
     }
   }
 }

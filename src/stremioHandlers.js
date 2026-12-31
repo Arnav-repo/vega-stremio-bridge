@@ -737,7 +737,7 @@ async function resolveStreamsFromLink(loader, providerValue, providerName, link,
         signal,
         providerContext: ctx,
       }),
-    15000
+    12000
   );
   if (!Array.isArray(res)) return [];
   return res.map((s) => ({
@@ -841,13 +841,15 @@ async function collectStreamsForProviderMeta(loader, providerValue, providerName
   return out;
 }
 
-async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, queryYear, mediaType, season, episode, targetImdbId = '') {
+const VEGA_PROVIDER_BUDGET_MS = parseInt(process.env.VEGA_PROVIDER_BUDGET_MS || '', 10) || 22000;
+
+async function fetchRawStreamsForProviderDetailed(loader, providerMeta, queryTitle, queryYear, mediaType, season, episode, targetImdbId = '') {
   const providerValue = providerMeta.value;
   const providerName = providerMeta.displayName;
   const start = Date.now();
   try {
     const postsMod = await loader.loadModule(providerValue, 'posts');
-    if (typeof postsMod.getSearchPosts !== 'function') return [];
+    if (typeof postsMod.getSearchPosts !== 'function') return { streams: [], ok: true };
     const ctx = loader.createProviderContext(providerValue);
 
     const posts = await loader.runWithTimeout(
@@ -863,8 +865,8 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
     );
 
     if (!Array.isArray(posts) || posts.length === 0) {
-      loader.recordHealth(providerValue, true, Date.now() - start);
-      return [];
+      loader.recordHealth(providerValue, true, Date.now() - start, '', 0);
+      return { streams: [], ok: true };
     }
 
     const candidates = posts
@@ -882,11 +884,15 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
       .slice(0, 3);
 
     if (candidates.length === 0) {
-      loader.recordHealth(providerValue, true, Date.now() - start);
-      return [];
+      loader.recordHealth(providerValue, true, Date.now() - start, '', 0);
+      return { streams: [], ok: true };
     }
 
-    for (const candidate of candidates) {
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      if (idx > 0 && Date.now() - start >= VEGA_PROVIDER_BUDGET_MS) {
+        break;
+      }
+      const candidate = candidates[idx];
       const info = await getProviderMeta(loader, providerValue, candidate.post.link).catch(() => null);
       if (!info) continue;
 
@@ -916,18 +922,32 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
         episode
       );
       if (streams.length > 0) {
-        loader.recordHealth(providerValue, true, Date.now() - start);
-        return streams;
+        loader.recordHealth(providerValue, true, Date.now() - start, '', streams.length);
+        return { streams, ok: true };
       }
     }
 
-    loader.recordHealth(providerValue, true, Date.now() - start);
-    return [];
+    loader.recordHealth(providerValue, true, Date.now() - start, '', 0);
+    return { streams: [], ok: true };
   } catch (err) {
     loader.recordHealth(providerValue, false, Date.now() - start, err.message);
     console.warn(`[Stream] ${providerValue} failed:`, err.message);
-    return [];
+    return { streams: [], ok: false };
   }
+}
+
+async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, queryYear, mediaType, season, episode, targetImdbId = '') {
+  const res = await fetchRawStreamsForProviderDetailed(
+    loader,
+    providerMeta,
+    queryTitle,
+    queryYear,
+    mediaType,
+    season,
+    episode,
+    targetImdbId
+  );
+  return res.streams;
 }
 
 async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoader = null, sourceFilter = 'all') {
@@ -1017,24 +1037,29 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
   if (missingVega.length > 0 || missingEclipsia.length > 0) {
     const meta = await fetchCinemeta(type, imdbId);
     if (meta && meta.name) {
-      const activeVega = missingVega
-        .map((pv) => loader.getProviderMeta(pv))
-        .filter(Boolean);
-
-      const getEcPriority = (pv) => {
-        const h = (eclipsiaLoader && eclipsiaLoader.providerHealth && eclipsiaLoader.providerHealth.get(pv)) || null;
+      const getHealthPriority = (healthMap, pv) => {
+        const h = (healthMap && healthMap.get(pv)) || null;
         if (!h || h.status === 'unknown') return [1, 0];
         if (h.status === 'online' && h.lastCount > 0) return [0, h.lastLatencyMs || 0];
         if (h.status === 'online') return [2, h.lastLatencyMs || 0];
         return [3, h.lastLatencyMs || 0];
       };
 
+      const activeVega = missingVega
+        .map((pv) => loader.getProviderMeta(pv))
+        .filter(Boolean)
+        .sort((a, b) => {
+          const [ta, la] = getHealthPriority(loader.providerHealth, a.value);
+          const [tb, lb] = getHealthPriority(loader.providerHealth, b.value);
+          return (ta - tb) || (la - lb);
+        });
+
       const activeEclipsia = eclipsiaLoader && meta.tmdbId
         ? missingEclipsia
             .filter((pv) => Boolean(eclipsiaLoader.getProviderMeta(pv)))
             .sort((a, b) => {
-              const [ta, la] = getEcPriority(a);
-              const [tb, lb] = getEcPriority(b);
+              const [ta, la] = getHealthPriority(eclipsiaLoader.providerHealth, a);
+              const [tb, lb] = getHealthPriority(eclipsiaLoader.providerHealth, b);
               return (ta - tb) || (la - lb);
             })
         : [];
@@ -1056,8 +1081,17 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
       const [vegaResults, ecResults] = await Promise.all([
         runWithConcurrency(activeVega, VEGA_CONCURRENCY, (p) =>
           runDeduped(p.value, async () => {
-            const list = await fetchRawStreamsForProvider(loader, p, meta.name, meta.year, type, season, episode, imdbId);
-            return { pv: p.value, list, ok: true };
+            const res = await fetchRawStreamsForProviderDetailed(
+              loader,
+              p,
+              meta.name,
+              meta.year,
+              type,
+              season,
+              episode,
+              imdbId
+            );
+            return { pv: p.value, list: res.streams, ok: Boolean(res.ok) };
           })
         ),
         runWithConcurrency(activeEclipsia, ECLIPSIA_CONCURRENCY, (pv) =>
@@ -1078,7 +1112,7 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
         const { pv, list, ok } = r.value;
         if (Array.isArray(list) && list.length > 0) {
           rawNew.push(...list);
-        } else if (ok && String(pv).startsWith('ec_')) {
+        } else if (ok) {
           emptyStreamCache.set(`p:${pv}:${type}:${id}`, true);
         }
       }
