@@ -10,11 +10,12 @@ const metaCache = new NodeCache({ stdTTL: 60 * 30, checkperiod: 120 }); // 30m
 const catalogCache = new NodeCache({ stdTTL: 60 * 10, checkperiod: 120 }); // 10m
 const cinemetaCache = new NodeCache({ stdTTL: 60 * 60 * 24, checkperiod: 600 }); // 24h
 const streamCache = new NodeCache({ stdTTL: 60 * 30, checkperiod: 120 }); // 30m
-const emptyStreamCache = new NodeCache({ stdTTL: 60 * 10, checkperiod: 60 }); // 10m negative cache for clean empty results
+const emptyStreamCache = new NodeCache({ stdTTL: 60 * 2, checkperiod: 60 }); // 2m negative cache for clean empty results
 const inFlightProviderTasks = new Map(); // cacheKey -> Promise<{ pv, list, ok }>
 
 const ECLIPSIA_CONCURRENCY = Math.max(1, Math.min(12, parseInt(process.env.ECLIPSIA_CONCURRENCY || '4', 10) || 4));
-const VEGA_CONCURRENCY = Math.max(1, Math.min(12, parseInt(process.env.VEGA_CONCURRENCY || '5', 10) || 5));
+const VEGA_CONCURRENCY = Math.max(1, Math.min(12, parseInt(process.env.VEGA_CONCURRENCY || '3', 10) || 3));
+const VEGA_LINK_CONCURRENCY = Math.max(1, Math.min(8, parseInt(process.env.VEGA_LINK_CONCURRENCY || '4', 10) || 4));
 
 async function runWithConcurrency(items, limit, worker) {
   if (!Array.isArray(items) || items.length === 0) return [];
@@ -737,7 +738,7 @@ async function resolveStreamsFromLink(loader, providerValue, providerName, link,
         signal,
         providerContext: ctx,
       }),
-    12000
+    15000
   );
   if (!Array.isArray(res)) return [];
   return res.map((s) => ({
@@ -756,7 +757,7 @@ const MAX_CANDIDATE_LINKS = 12;
 async function collectStreamsForProviderMeta(loader, providerValue, providerName, info, mediaType, season, episode) {
   const out = [];
   const linkList = Array.isArray(info.linkList) ? info.linkList : [];
-  if (linkList.length === 0) return out;
+  if (linkList.length === 0) return { streams: out, hadErrors: false };
 
   const candidateLinks = [];
   const seenCandidate = new Set();
@@ -828,17 +829,18 @@ async function collectStreamsForProviderMeta(loader, providerValue, providerName
     }
   }
 
-  const resolved = await Promise.allSettled(
-    candidateLinks.map((c) =>
-      resolveStreamsFromLink(loader, providerValue, providerName, c.link, mediaType, c.hint, c.quality)
-    )
+  const resolved = await runWithConcurrency(candidateLinks, VEGA_LINK_CONCURRENCY, (c) =>
+    resolveStreamsFromLink(loader, providerValue, providerName, c.link, mediaType, c.hint, c.quality)
   );
+  let hadErrors = false;
   for (const r of resolved) {
     if (r.status === 'fulfilled' && Array.isArray(r.value)) {
       out.push(...r.value);
+    } else if (r.status === 'rejected') {
+      hadErrors = true;
     }
   }
-  return out;
+  return { streams: out, hadErrors };
 }
 
 const VEGA_PROVIDER_BUDGET_MS = parseInt(process.env.VEGA_PROVIDER_BUDGET_MS || '', 10) || 22000;
@@ -888,12 +890,17 @@ async function fetchRawStreamsForProviderDetailed(loader, providerMeta, queryTit
       return { streams: [], ok: true };
     }
 
+    let sawError = false;
     for (let idx = 0; idx < candidates.length; idx += 1) {
       if (idx > 0 && Date.now() - start >= VEGA_PROVIDER_BUDGET_MS) {
+        sawError = true;
         break;
       }
       const candidate = candidates[idx];
-      const info = await getProviderMeta(loader, providerValue, candidate.post.link).catch(() => null);
+      const info = await getProviderMeta(loader, providerValue, candidate.post.link).catch(() => {
+        sawError = true;
+        return null;
+      });
       if (!info) continue;
 
       // Skip wrong movie/series type (e.g. Harry Potter 2011 movie on S1E2 series request)
@@ -912,7 +919,7 @@ async function fetchRawStreamsForProviderDetailed(loader, providerMeta, queryTit
       }
       if (!Array.isArray(info.linkList) || info.linkList.length === 0) continue;
 
-      const streams = await collectStreamsForProviderMeta(
+      const collected = await collectStreamsForProviderMeta(
         loader,
         providerValue,
         providerName,
@@ -921,12 +928,20 @@ async function fetchRawStreamsForProviderDetailed(loader, providerMeta, queryTit
         season,
         episode
       );
-      if (streams.length > 0) {
-        loader.recordHealth(providerValue, true, Date.now() - start, '', streams.length);
-        return { streams, ok: true };
+      if (collected.hadErrors) sawError = true;
+      const httpStreams = (collected.streams || []).filter(
+        (s) => s && /^https?:\/\//i.test(String(s.link || ''))
+      );
+      if (httpStreams.length > 0) {
+        loader.recordHealth(providerValue, true, Date.now() - start, '', httpStreams.length);
+        return { streams: httpStreams, ok: true };
       }
     }
 
+    if (sawError) {
+      loader.recordHealth(providerValue, false, Date.now() - start, 'partial timeout');
+      return { streams: [], ok: false };
+    }
     loader.recordHealth(providerValue, true, Date.now() - start, '', 0);
     return { streams: [], ok: true };
   } catch (err) {
@@ -972,7 +987,8 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
         const eNum = parseInt(epTagMatch[2], 10);
         const info = await getProviderMeta(loader, providerValue, link);
         if (info) {
-          raw = await collectStreamsForProviderMeta(loader, providerValue, pMeta.displayName, info, 'series', sNum, eNum);
+          const collected = await collectStreamsForProviderMeta(loader, providerValue, pMeta.displayName, info, 'series', sNum, eNum);
+          raw = collected.streams || [];
         }
       } else if (extra === 'epList') {
         const epMod = await loader.loadModule(providerValue, 'episodes');
@@ -990,7 +1006,8 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
       } else {
         const info = await getProviderMeta(loader, providerValue, link);
         if (info) {
-          raw = await collectStreamsForProviderMeta(loader, providerValue, pMeta.displayName, info, info.type || type, 1, 1);
+          const collected = await collectStreamsForProviderMeta(loader, providerValue, pMeta.displayName, info, info.type || type, 1, 1);
+          raw = collected.streams || [];
         }
       }
       const enriched = await enrichStreamsWithProbe(raw);
