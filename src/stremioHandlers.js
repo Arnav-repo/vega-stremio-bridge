@@ -55,12 +55,34 @@ function normalizeTitle(s) {
     .trim();
 }
 
-function scoreTitleMatch(postTitle, targetTitle, targetYear) {
-  const pNorm = normalizeTitle(postTitle);
-  const tNorm = normalizeTitle(targetTitle);
+function postCoversSeason(title, seasonNum) {
+  if (!seasonNum) return false;
+  const s = Number(seasonNum);
+  const text = String(title || '');
+  // Range like "Season 1 - 3" or "Season 1 – 5" or "S1-S3"
+  const rangeMatch = text.match(/(?:season\s*|s)0*(\d+)\s*[-–to]+\s*(?:season\s*|s)?0*(\d+)/i);
+  if (rangeMatch) {
+    const lo = parseInt(rangeMatch[1], 10);
+    const hi = parseInt(rangeMatch[2], 10);
+    if (s >= lo && s <= hi) return true;
+  }
+  return matchesSeason(text, s);
+}
+
+function scoreTitleMatch(postTitle, targetTitle, targetYear, opts = {}) {
+  const rawPost = String(postTitle || '');
+  const rawTarget = String(targetTitle || '');
+  const pNorm = normalizeTitle(rawPost);
+  const tNorm = normalizeTitle(rawTarget);
   if (!pNorm || !tNorm) return 0;
 
   let score = 0;
+
+  if (opts.targetImdbId && opts.postImdbId) {
+    if (opts.postImdbId.toLowerCase() === opts.targetImdbId.toLowerCase()) score += 500;
+    else score -= 500;
+  }
+
   if (pNorm === tNorm) score += 100;
   else if (pNorm.includes(tNorm)) score += 60;
   else if (tNorm.includes(pNorm) && pNorm.length >= 4) score += 45;
@@ -75,7 +97,27 @@ function scoreTitleMatch(postTitle, targetTitle, targetYear) {
 
   if (targetYear) {
     const yStr = String(targetYear).slice(0, 4);
-    if (String(postTitle || '').includes(yStr)) score += 20;
+    if (rawPost.includes(yStr)) score += 20;
+  }
+
+  // Penalize making-of / documentary / spinoff subtitles when not in target title
+  const tLower = rawTarget.toLowerCase();
+  const pLower = rawPost.toLowerCase();
+  if (/(?:making of|documentary|behind the scenes)/i.test(pLower) && !/(?:making of|documentary)/i.test(tLower)) {
+    score -= 45;
+  }
+  const colonIdx = pLower.indexOf(':');
+  if (colonIdx > 0 && !tLower.includes(':')) {
+    const beforeColon = normalizeTitle(rawPost.slice(0, colonIdx));
+    const afterColon = rawPost.slice(colonIdx + 1).trim();
+    if (beforeColon === tNorm && !/^(?:season\s*\d+|s\d+|vol|volume|part)\b/i.test(afterColon)) {
+      score -= 30; // e.g. "Stranger Things: Tales from '85"
+    }
+  }
+
+  // Prefer posts that cover the requested season
+  if (opts.season && postCoversSeason(rawPost, opts.season)) {
+    score += 25;
   }
   return score;
 }
@@ -735,7 +777,7 @@ async function collectStreamsForProviderMeta(loader, providerValue, providerName
   return out;
 }
 
-async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, queryYear, mediaType, season, episode) {
+async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, queryYear, mediaType, season, episode, targetImdbId = '') {
   const providerValue = providerMeta.value;
   const providerName = providerMeta.displayName;
   const start = Date.now();
@@ -761,30 +803,54 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
       return [];
     }
 
-    const best = posts
+    const candidates = posts
       .filter((p) => p && p.title && p.link)
-      .map((p) => ({ post: p, score: scoreTitleMatch(p.title, queryTitle, queryYear) }))
-      .sort((a, b) => b.score - a.score)[0];
+      .map((p) => ({
+        post: p,
+        score: scoreTitleMatch(p.title, queryTitle, queryYear, {
+          season,
+          targetImdbId,
+          postImdbId: extractPostImdbId(p),
+        }),
+      }))
+      .filter((c) => c.score >= 30)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3);
 
-    if (!best || best.score < 30) {
+    if (candidates.length === 0) {
       loader.recordHealth(providerValue, true, Date.now() - start);
       return [];
     }
 
-    const info = await getProviderMeta(loader, providerValue, best.post.link);
-    if (!info) return [];
+    for (const candidate of candidates) {
+      const info = await getProviderMeta(loader, providerValue, candidate.post.link).catch(() => null);
+      if (!info) continue;
 
-    const streams = await collectStreamsForProviderMeta(
-      loader,
-      providerValue,
-      providerName,
-      info,
-      mediaType,
-      season,
-      episode
-    );
+      // Skip wrong movie/series when both IDs are known (e.g. "Stranger Things: Tales from '85" vs "Stranger Things")
+      if (targetImdbId && info.imdbId && /^tt\d+$/i.test(String(info.imdbId))) {
+        if (String(info.imdbId).toLowerCase() !== String(targetImdbId).toLowerCase()) {
+          continue;
+        }
+      }
+      if (!Array.isArray(info.linkList) || info.linkList.length === 0) continue;
+
+      const streams = await collectStreamsForProviderMeta(
+        loader,
+        providerValue,
+        providerName,
+        info,
+        mediaType,
+        season,
+        episode
+      );
+      if (streams.length > 0) {
+        loader.recordHealth(providerValue, true, Date.now() - start);
+        return streams;
+      }
+    }
+
     loader.recordHealth(providerValue, true, Date.now() - start);
-    return streams;
+    return [];
   } catch (err) {
     loader.recordHealth(providerValue, false, Date.now() - start, err.message);
     console.warn(`[Stream] ${providerValue} failed:`, err.message);
@@ -863,7 +929,7 @@ async function handleStream(loader, config, type, id, publicBaseUrl) {
 
     const results = await Promise.allSettled(
       activeProviders.map((p) =>
-        fetchRawStreamsForProvider(loader, p, meta.name, meta.year, type, season, episode)
+        fetchRawStreamsForProvider(loader, p, meta.name, meta.year, type, season, episode, imdbId)
       )
     );
 
