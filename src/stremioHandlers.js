@@ -298,10 +298,10 @@ async function handleUniversalCatalog(uniDef, extra) {
   }
 }
 
-const VEGA_LOGO = 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png';
+const DEFAULT_VEGA_LOGO = 'https://raw.githubusercontent.com/Arnav-repo/vega-stremio-bridge/main/public/bridge-logo.png';
 const ECLIPSIA_LOGO = 'https://eclipsia.dpdns.org/logo.png';
 
-async function buildManifest(loader, config, configToken, eclipsiaLoader = null, sourceFilter = 'vega') {
+async function buildManifest(loader, config, configToken, eclipsiaLoader = null, sourceFilter = 'vega', publicBaseUrl = '') {
   const modeFilter = sourceFilter === 'eclipsia' ? 'eclipsia' : 'vega';
   await loader.sync();
   if (modeFilter === 'eclipsia' && eclipsiaLoader) {
@@ -379,7 +379,7 @@ async function buildManifest(loader, config, configToken, eclipsiaLoader = null,
   if (modeFilter === 'eclipsia') {
     return {
       id: `${baseId}.eclipsia`,
-      version: '1.5.0',
+      version: '1.5.1',
       name: `Eclipsia${profileTag}`,
       description: `${activeEclipsia.length} active Eclipsia sources for Stremio & Nuvio`,
       logo: ECLIPSIA_LOGO,
@@ -396,12 +396,16 @@ async function buildManifest(loader, config, configToken, eclipsiaLoader = null,
     };
   }
 
+  const vegaLogo = publicBaseUrl
+    ? `${String(publicBaseUrl).replace(/\/+$/, '')}/bridge-logo.png`
+    : DEFAULT_VEGA_LOGO;
+
   return {
     id: `${baseId}.vega`,
-    version: '1.5.0',
+    version: '1.5.1',
     name: `Vega${profileTag}`,
     description: `${activeProviders.length} active Vega providers for Stremio & Nuvio`,
-    logo: VEGA_LOGO,
+    logo: vegaLogo,
     resources: [
       'catalog',
       { name: 'meta', types: ['movie', 'series'], idPrefixes: ['tt', 'vega:'] },
