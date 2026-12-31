@@ -11,8 +11,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Check Hugging Face secrets
         id: check
@@ -27,13 +25,14 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Push clean copy to Hugging Face Space
+      - name: Upload to Hugging Face Space (handles binary assets via HF Hub API)
         if: steps.check.outputs.configured == 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_SPACE: ${{ secrets.HF_SPACE }}
         run: |
           set -e
+          python3 -m pip install -q --upgrade huggingface_hub
           STAGE=$(mktemp -d)
           cp -a . "$STAGE/"
           rm -rf "$STAGE/.git" "$STAGE/.github" "$STAGE/node_modules" "$STAGE/data"
@@ -50,10 +49,21 @@ jobs:
             '' > "$STAGE/README.md"
           cat README.md >> "$STAGE/README.md"
 
-          cd "$STAGE"
-          git init -b main
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "sync: update from GitHub main"
-          GIT_TERMINAL_PROMPT=0 git push --force "https://hf:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE}" main
+          python3 - "$STAGE" << 'PY'
+          import os, sys
+          from huggingface_hub import HfApi
+
+          stage = sys.argv[1]
+          repo_id = os.environ["HF_SPACE"].strip()
+          token = os.environ["HF_TOKEN"].strip()
+
+          api = HfApi(token=token)
+          api.upload_folder(
+              folder_path=stage,
+              repo_id=repo_id,
+              repo_type="space",
+              commit_message="sync: update from GitHub main",
+              delete_patterns=["*"],
+          )
+          print(f"Uploaded cleanly to https://huggingface.co/spaces/{repo_id}")
+          PY
