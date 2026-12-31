@@ -13,6 +13,9 @@ const DEFAULT_PROVIDERS = [
   'katmovies',
   'luxMovies',
   'topmovies',
+  'ec_soryn',
+  'ec_karnis',
+  'ec_fendrix',
 ];
 
 const RESOLUTIONS = ['2160p', '1080p', '720p', '480p', '360p'];

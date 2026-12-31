@@ -297,7 +297,7 @@
       const uniVisible = UNI_CATALOG_ROWS.filter((c) => !profile.hiddenCatalogs.includes(c.id)).length;
       $('statCatalogsSub').textContent = `Unified (${uniVisible} rows)`;
     } else {
-      const visibleCats = profile.providers.filter((id) => !profile.hiddenCatalogs.includes(id)).length;
+      const visibleCats = profile.providers.filter((id) => !id.startsWith('ec_') && !profile.hiddenCatalogs.includes(id)).length;
       $('statCatalogsSub').textContent = `${Math.min(visibleCats, 18)} home rows`;
     }
 
@@ -313,14 +313,14 @@
     const filtered = state.providers.filter((p) => {
       if (state.filterCat === 'active' && !activeSet.has(p.value)) return false;
       if (
-        ['global', 'india', 'anime', 'english'].includes(state.filterCat) &&
+        ['global', 'india', 'anime', 'english', 'eclipsia'].includes(state.filterCat) &&
         String(p.type || '').toLowerCase() !== state.filterCat
       ) {
         return false;
       }
       if (
         q &&
-        !`${p.displayName} ${p.value} ${p.type}`.toLowerCase().includes(q)
+        !`${p.displayName} ${p.value} ${p.type} ${p.description || ''}`.toLowerCase().includes(q)
       ) {
         return false;
       }
@@ -522,9 +522,11 @@
 
     if (heading) heading.textContent = 'Active Provider Catalog Rows';
     if (sub) sub.textContent = 'Uncheck karke kisi provider ka home row hide karein (streams phir bhi milengi)';
-    const activeProviders = state.providers.filter((p) => profile.providers.includes(p.value));
+    const activeProviders = state.providers.filter(
+      (p) => profile.providers.includes(p.value) && !p.streamOnly && !String(p.value).startsWith('ec_')
+    );
     if (activeProviders.length === 0) {
-      wrap.innerHTML = '<div class="empty-state">Select providers in Sources tab first.</div>';
+      wrap.innerHTML = '<div class="empty-state">Select Vega catalog providers in Sources tab (Eclipsia sources are stream-only for IMDb/TMDB titles).</div>';
       return;
     }
     for (const p of activeProviders) {
@@ -590,7 +592,12 @@
         if (type === 'default') profile.providers = [...state.defaults.providers];
         else if (type === 'india') {
           profile.providers = state.providers
-            .filter((p) => !p.disabled && (p.type === 'india' || ['vega', 'drive', 'hdhub4u', '4khdhub', 'movies4u'].includes(p.value)))
+            .filter(
+              (p) =>
+                !p.disabled &&
+                (p.type === 'india' ||
+                  ['vega', 'drive', 'hdhub4u', '4khdhub', 'movies4u', 'ec_soryn', 'ec_karnis', 'ec_phraxis', 'ec_mavonyx'].includes(p.value))
+            )
             .map((p) => p.value);
         } else if (type === 'anime') {
           profile.providers = state.providers

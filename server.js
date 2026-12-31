@@ -4,6 +4,7 @@ const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const { VegaLoader } = require('./src/vegaLoader');
+const { EclipsiaLoader } = require('./src/eclipsiaLoader');
 const {
   DEFAULT_CONFIG,
   FORMATTER_PRESETS,
@@ -30,6 +31,7 @@ app.use(cors({ origin: '*' }));
 app.use(express.json({ limit: '1mb' }));
 
 const loader = new VegaLoader();
+const eclipsiaLoader = new EclipsiaLoader();
 const profileStore = new ProfileStore();
 
 function getPublicBaseUrl(req) {
@@ -80,6 +82,8 @@ app.get('/health', (_req, res) => {
     status: 'healthy',
     providersTotal: loader.manifest.length,
     providersEnabled: loader.getEnabledProviders().length,
+    eclipsiaTotal: eclipsiaLoader.manifest.length,
+    eclipsiaEnabled: eclipsiaLoader.getEnabledProviders().length,
     profilesCount: profileStore.profiles.size,
     storageMode: profileStore.storageMode,
     lastSyncAt: loader.lastSyncAt ? new Date(loader.lastSyncAt).toISOString() : null,
@@ -90,13 +94,13 @@ app.get('/health', (_req, res) => {
 // Dashboard APIs
 app.get('/api/providers', async (_req, res) => {
   try {
-    await loader.sync();
+    await Promise.allSettled([loader.sync(), eclipsiaLoader.sync()]);
     sendJson(res, {
       repo: loader.repo,
       branch: loader.branch,
       lastSyncAt: loader.lastSyncAt,
       storageMode: profileStore.storageMode,
-      providers: loader.getAllProviders(),
+      providers: [...loader.getAllProviders(), ...eclipsiaLoader.getAllProviders()],
       defaults: DEFAULT_CONFIG,
       presets: FORMATTER_PRESETS,
     }, 60);
@@ -107,10 +111,11 @@ app.get('/api/providers', async (_req, res) => {
 
 app.post('/api/sync', async (_req, res) => {
   try {
-    await loader.sync(true);
+    await Promise.allSettled([loader.sync(true), eclipsiaLoader.sync(true)]);
     res.json({
       ok: true,
       providersCount: loader.manifest.length,
+      eclipsiaCount: eclipsiaLoader.manifest.length,
       lastSyncAt: loader.lastSyncAt,
     });
   } catch (err) {
@@ -198,7 +203,7 @@ function registerAddonRoutes(prefix) {
   app.get(`${prefix}/manifest.json`, async (req, res) => {
     try {
       const { config, idKey, isLiveProfile } = resolveRequestConfig(req);
-      const manifest = await buildManifest(loader, config, idKey);
+      const manifest = await buildManifest(loader, config, idKey, eclipsiaLoader);
       sendJson(res, manifest, isLiveProfile ? 0 : 300);
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -240,7 +245,7 @@ function registerAddonRoutes(prefix) {
     try {
       const { config, isLiveProfile } = resolveRequestConfig(req);
       const baseUrl = getPublicBaseUrl(req);
-      const data = await handleStream(loader, config, req.params.type, req.params.id, baseUrl);
+      const data = await handleStream(loader, config, req.params.type, req.params.id, baseUrl, eclipsiaLoader);
       sendJson(res, data, isLiveProfile ? 0 : 120);
     } catch (err) {
       sendJson(res, { streams: [], error: err.message }, 30);
@@ -272,11 +277,13 @@ app.get('*', (req, res) => {
   await profileStore.init();
   app.listen(PORT, HOST, () => {
     console.log(`Vega Stremio Bridge running at http://localhost:${PORT}`);
-    // Warm up provider manifest on boot without blocking server start
+    // Warm up provider manifests on boot without blocking server start
     loader.sync().catch((err) => console.warn('[Boot] Initial sync deferred:', err.message));
+    eclipsiaLoader.sync().catch((err) => console.warn('[Boot] Eclipsia sync deferred:', err.message));
     // Auto-refresh providers every 4 hours
     setInterval(() => {
       loader.sync(true).catch((err) => console.warn('[Cron] Refresh failed:', err.message));
+      eclipsiaLoader.sync(true).catch((err) => console.warn('[Cron] Eclipsia refresh failed:', err.message));
     }, 4 * 60 * 60 * 1000).unref();
   });
 })();

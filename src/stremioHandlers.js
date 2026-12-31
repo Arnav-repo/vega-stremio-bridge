@@ -209,6 +209,7 @@ async function fetchCinemeta(type, imdbId) {
         name: meta.name,
         year: meta.year ? String(meta.year).slice(0, 4) : (meta.releaseInfo || '').slice(0, 4),
         type: meta.type || type,
+        tmdbId: meta.moviedb_id ? String(meta.moviedb_id) : '',
       };
       cinemetaCache.set(cacheKey, info);
       return info;
@@ -297,13 +298,17 @@ async function handleUniversalCatalog(uniDef, extra) {
   }
 }
 
-async function buildManifest(loader, config, configToken) {
+async function buildManifest(loader, config, configToken, eclipsiaLoader = null) {
   await loader.sync();
+  if (eclipsiaLoader) await eclipsiaLoader.sync().catch(() => {});
   const enabledSet = new Set(config.providers || []);
   const hiddenSet = new Set(config.hiddenCatalogs || []);
   const activeProviders = loader
     .getAllProviders()
     .filter((p) => enabledSet.has(p.value));
+  const activeEclipsia = eclipsiaLoader
+    ? eclipsiaLoader.getAllProviders().filter((p) => enabledSet.has(p.value))
+    : [];
 
   const catalogs = [];
   if (config.enableCatalogs) {
@@ -359,13 +364,15 @@ async function buildManifest(loader, config, configToken) {
   }
 
   const profileTag = config.name && config.name !== 'Main' ? ` (${config.name})` : '';
+  const totalActive = activeProviders.length + activeEclipsia.length;
+  const ecSuffix = activeEclipsia.length > 0 ? ` + ${activeEclipsia.length} Eclipsia` : '';
   return {
     id: configToken
       ? `org.vegabridge.${configToken.slice(0, 16).replace(/[^a-zA-Z0-9]/g, '')}`
       : 'org.vegabridge.default',
-    version: '1.3.0',
+    version: '1.4.0',
     name: `Vega Bridge${profileTag}`,
-    description: `${activeProviders.length} active Vega providers bridged for Stremio & Nuvio (auto-syncing from ${loader.repo})`,
+    description: `${totalActive} active sources (${activeProviders.length} Vega${ecSuffix}) bridged for Stremio & Nuvio`,
     logo: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png',
     resources: [
       'catalog',
@@ -858,8 +865,9 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
   }
 }
 
-async function handleStream(loader, config, type, id, publicBaseUrl) {
+async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoader = null) {
   await loader.sync();
+  if (eclipsiaLoader) await eclipsiaLoader.sync().catch(() => {});
   const signProxyUrl = (u, h, t) => createSignedProxyUrl(publicBaseUrl, u, h, t);
 
   // Case 1: Custom Vega ID
@@ -923,15 +931,27 @@ async function handleStream(loader, config, type, id, publicBaseUrl) {
     const meta = await fetchCinemeta(type, imdbId);
     if (!meta || !meta.name) return { streams: [] };
 
-    const activeProviders = (config.providers || [])
+    const activeVega = (config.providers || [])
+      .filter((pv) => !String(pv).startsWith('ec_'))
       .map((pv) => loader.getProviderMeta(pv))
       .filter(Boolean);
 
-    const results = await Promise.allSettled(
-      activeProviders.map((p) =>
+    const activeEclipsia = eclipsiaLoader && meta.tmdbId
+      ? (config.providers || [])
+          .filter((pv) => String(pv).startsWith('ec_'))
+          .filter((pv) => Boolean(eclipsiaLoader.getProviderMeta(pv)))
+      : [];
+
+    const tasks = [
+      ...activeVega.map((p) =>
         fetchRawStreamsForProvider(loader, p, meta.name, meta.year, type, season, episode, imdbId)
-      )
-    );
+      ),
+      ...activeEclipsia.map((pv) =>
+        eclipsiaLoader.fetchStreams(pv, meta.tmdbId, type, season, episode)
+      ),
+    ];
+
+    const results = await Promise.allSettled(tasks);
 
     const collected = [];
     for (const r of results) {
