@@ -1,12 +1,30 @@
 'use strict';
 
 const vm = require('vm');
+const { AsyncLocalStorage } = require('async_hooks');
 const axios = require('axios');
 
 const DEFAULT_ECLIPSIA_MANIFEST =
   process.env.ECLIPSIA_MANIFEST_URL || 'https://plugin.eclipsia.dpdns.org/manifest.json';
 const REFRESH_INTERVAL_MS = parseInt(process.env.ECLIPSIA_REFRESH_MS || '', 10) || 4 * 60 * 60 * 1000;
-const REQUEST_TIMEOUT_MS = parseInt(process.env.ECLIPSIA_TIMEOUT_MS || '', 10) || 16000;
+const REQUEST_TIMEOUT_MS = parseInt(process.env.ECLIPSIA_TIMEOUT_MS || '', 10) || 12000;
+
+function combineSignals(parentSignal, childSignal) {
+  if (!parentSignal) return childSignal;
+  if (!childSignal) return parentSignal;
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([parentSignal, childSignal]);
+  }
+  const ac = new AbortController();
+  const onAbort = () => ac.abort();
+  if (parentSignal.aborted || childSignal.aborted) {
+    ac.abort();
+  } else {
+    parentSignal.addEventListener('abort', onAbort, { once: true });
+    childSignal.addEventListener('abort', onAbort, { once: true });
+  }
+  return ac.signal;
+}
 
 function stripZeroWidth(s) {
   return String(s || '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').trim();
@@ -39,6 +57,8 @@ class EclipsiaLoader {
     this.manifest = [];
     this.manifestMap = new Map();
     this.moduleCache = new Map(); // id -> { getStreams, version, loadedAt }
+    this.loadPromises = new Map(); // id -> Promise<Function>
+    this.fetchStore = new AsyncLocalStorage();
     this.providerHealth = new Map();
     this.lastSyncAt = 0;
     this.syncPromise = null;
@@ -137,12 +157,13 @@ class EclipsiaLoader {
     return this.manifestMap.get(providerValue) || null;
   }
 
-  recordHealth(providerValue, ok, latencyMs, errorMsg = '') {
+  recordHealth(providerValue, ok, latencyMs, errorMsg = '', count = null) {
     const prev = this.providerHealth.get(providerValue) || {};
     this.providerHealth.set(providerValue, {
       status: ok ? 'online' : 'error',
       lastLatencyMs: latencyMs,
       lastOkAt: ok ? Date.now() : prev.lastOkAt || null,
+      lastCount: count !== null ? count : prev.lastCount ?? null,
       lastError: ok ? '' : String(errorMsg || '').slice(0, 180),
       updatedAt: Date.now(),
     });
@@ -161,78 +182,115 @@ class EclipsiaLoader {
       return cached.getStreams;
     }
 
-    const res = await this.http.get(meta.filename, { responseType: 'text', timeout: 10000 });
-    const code = String(res.data || '');
-    const mod = { exports: {} };
-    const quietConsole = process.env.VEGA_DEBUG === '1'
-      ? console
-      : { log: () => {}, info: () => {}, debug: () => {}, warn: () => {}, error: () => {} };
-
-    const sandbox = {
-      module: mod,
-      exports: mod.exports,
-      fetch: (...args) => globalThis.fetch(...args),
-      console: quietConsole,
-      Buffer,
-      URL,
-      URLSearchParams,
-      AbortController,
-      AbortSignal,
-      TextEncoder,
-      TextDecoder,
-      atob,
-      btoa,
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
-    };
-    sandbox.globalThis = sandbox;
-    sandbox.global = sandbox;
-
-    vm.runInNewContext(code, sandbox, {
-      filename: `eclipsia/${meta.rawId}.js`,
-      timeout: 5000,
-    });
-
-    const getStreams =
-      (mod.exports && typeof mod.exports.getStreams === 'function' && mod.exports.getStreams) ||
-      (typeof sandbox.getStreams === 'function' && sandbox.getStreams) ||
-      null;
-
-    if (!getStreams) {
-      throw new Error(`No getStreams() export in ${meta.rawId}`);
+    if (this.loadPromises.has(providerValue)) {
+      return this.loadPromises.get(providerValue);
     }
 
-    this.moduleCache.set(providerValue, {
-      getStreams,
-      version: meta.version,
-      loadedAt: Date.now(),
+    const promise = (async () => {
+      const res = await this.http.get(meta.filename, { responseType: 'text', timeout: 10000 });
+      const code = String(res.data || '');
+      const mod = { exports: {} };
+      const quietConsole = process.env.VEGA_DEBUG === '1'
+        ? console
+        : { log: () => {}, info: () => {}, debug: () => {}, warn: () => {}, error: () => {} };
+
+      const scopedFetch = (input, init) => {
+        const ctx = this.fetchStore.getStore();
+        if (!ctx || !ctx.signal) {
+          return globalThis.fetch(input, init);
+        }
+        if (ctx.signal.aborted) {
+          const abortErr = new Error('timeout');
+          abortErr.name = 'AbortError';
+          return Promise.reject(abortErr);
+        }
+        const mergedSignal = combineSignals(ctx.signal, init && init.signal);
+        const nextInit = init ? { ...init, signal: mergedSignal } : { signal: mergedSignal };
+        return globalThis.fetch(input, nextInit);
+      };
+
+      const sandbox = {
+        module: mod,
+        exports: mod.exports,
+        fetch: scopedFetch,
+        console: quietConsole,
+        Buffer,
+        URL,
+        URLSearchParams,
+        AbortController,
+        AbortSignal,
+        TextEncoder,
+        TextDecoder,
+        atob,
+        btoa,
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+      };
+      sandbox.globalThis = sandbox;
+      sandbox.global = sandbox;
+
+      vm.runInNewContext(code, sandbox, {
+        filename: `eclipsia/${meta.rawId}.js`,
+        timeout: 5000,
+      });
+
+      const getStreams =
+        (mod.exports && typeof mod.exports.getStreams === 'function' && mod.exports.getStreams) ||
+        (typeof sandbox.getStreams === 'function' && sandbox.getStreams) ||
+        null;
+
+      if (!getStreams) {
+        throw new Error(`No getStreams() export in ${meta.rawId}`);
+      }
+
+      this.moduleCache.set(providerValue, {
+        getStreams,
+        version: meta.version,
+        loadedAt: Date.now(),
+      });
+      return getStreams;
+    })().finally(() => {
+      this.loadPromises.delete(providerValue);
     });
-    return getStreams;
+
+    this.loadPromises.set(providerValue, promise);
+    return promise;
   }
 
-  async fetchStreams(providerValue, tmdbId, mediaType, season, episode) {
+  async fetchStreamsDetailed(providerValue, tmdbId, mediaType, season, episode) {
     const meta = this.getProviderMeta(providerValue);
-    if (!meta || meta.disabled || !tmdbId) return [];
+    if (!meta || meta.disabled || !tmdbId) return { streams: [], ok: true, timedOut: false };
 
     const nuvioType = mediaType === 'series' ? 'tv' : 'movie';
-    if (!meta.supportedTypes.includes(nuvioType)) return [];
+    if (!meta.supportedTypes.includes(nuvioType)) return { streams: [], ok: true, timedOut: false };
 
     const start = Date.now();
+    const controller = new AbortController();
+    let timedOut = false;
+    const timerId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, REQUEST_TIMEOUT_MS);
+
     try {
       const getStreams = await this.loadScraper(providerValue);
-      const timerRef = {};
-      const res = await Promise.race([
-        Promise.resolve().then(() =>
-          getStreams(String(tmdbId), nuvioType, season || undefined, episode || undefined)
-        ),
-        new Promise((_, reject) => {
-          timerRef.id = setTimeout(() => reject(new Error('timeout')), REQUEST_TIMEOUT_MS);
-        }),
-      ]).finally(() => {
-        if (timerRef.id) clearTimeout(timerRef.id);
-      });
+      const res = await this.fetchStore.run({ signal: controller.signal }, () =>
+        Promise.race([
+          Promise.resolve().then(() =>
+            getStreams(String(tmdbId), nuvioType, season || undefined, episode || undefined)
+          ),
+          new Promise((_, reject) => {
+            const onAbort = () => reject(new Error('timeout'));
+            if (controller.signal.aborted) {
+              onAbort();
+            } else {
+              controller.signal.addEventListener('abort', onAbort, { once: true });
+            }
+          }),
+        ])
+      );
 
       const list = Array.isArray(res) ? res : [];
       const normalized = [];
@@ -256,13 +314,21 @@ class EclipsiaLoader {
           providerName: meta.displayName,
         });
       }
-      this.recordHealth(providerValue, true, Date.now() - start);
-      return normalized;
+      this.recordHealth(providerValue, true, Date.now() - start, '', normalized.length);
+      return { streams: normalized, ok: true, timedOut: false };
     } catch (err) {
-      this.recordHealth(providerValue, false, Date.now() - start, err.message);
-      console.warn(`[Eclipsia] ${meta.rawId} failed:`, err.message);
-      return [];
+      const isTimeout = timedOut || err.name === 'AbortError' || err.message === 'timeout';
+      this.recordHealth(providerValue, false, Date.now() - start, isTimeout ? 'timeout' : err.message);
+      console.warn(`[Eclipsia] ${meta.rawId} failed:`, isTimeout ? 'timeout' : err.message);
+      return { streams: [], ok: false, timedOut: isTimeout };
+    } finally {
+      clearTimeout(timerId);
     }
+  }
+
+  async fetchStreams(providerValue, tmdbId, mediaType, season, episode) {
+    const res = await this.fetchStreamsDetailed(providerValue, tmdbId, mediaType, season, episode);
+    return res.streams;
   }
 }
 

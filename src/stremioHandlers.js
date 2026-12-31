@@ -10,6 +10,31 @@ const metaCache = new NodeCache({ stdTTL: 60 * 30, checkperiod: 120 }); // 30m
 const catalogCache = new NodeCache({ stdTTL: 60 * 10, checkperiod: 120 }); // 10m
 const cinemetaCache = new NodeCache({ stdTTL: 60 * 60 * 24, checkperiod: 600 }); // 24h
 const streamCache = new NodeCache({ stdTTL: 60 * 10, checkperiod: 120 }); // 10m
+const emptyStreamCache = new NodeCache({ stdTTL: 60 * 2, checkperiod: 60 }); // 2m negative cache for clean empty results
+const inFlightProviderTasks = new Map(); // cacheKey -> Promise<{ pv, list, ok }>
+
+const ECLIPSIA_CONCURRENCY = Math.max(1, Math.min(12, parseInt(process.env.ECLIPSIA_CONCURRENCY || '4', 10) || 4));
+const VEGA_CONCURRENCY = Math.max(1, Math.min(12, parseInt(process.env.VEGA_CONCURRENCY || '5', 10) || 5));
+
+async function runWithConcurrency(items, limit, worker) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const count = Math.min(limit, items.length);
+  const runners = Array.from({ length: count }, async () => {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= items.length) break;
+      try {
+        results[idx] = { status: 'fulfilled', value: await worker(items[idx], idx) };
+      } catch (reason) {
+        results[idx] = { status: 'rejected', reason };
+      }
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
 
 function encodeLinkId(providerValue, link, extraSuffix = '') {
   const b64 = Buffer.from(String(link || ''), 'utf8').toString('base64url');
@@ -976,7 +1001,12 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
     const hit = streamCache.get(key);
     if (hit) {
       cachedStreams.push(...hit);
-    } else if (String(pv).startsWith('ec_')) {
+      continue;
+    }
+    if (emptyStreamCache.get(key)) {
+      continue;
+    }
+    if (String(pv).startsWith('ec_')) {
       missingEclipsia.push(pv);
     } else {
       missingVega.push(pv);
@@ -991,31 +1021,70 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
         .map((pv) => loader.getProviderMeta(pv))
         .filter(Boolean);
 
+      const getEcPriority = (pv) => {
+        const h = (eclipsiaLoader && eclipsiaLoader.providerHealth && eclipsiaLoader.providerHealth.get(pv)) || null;
+        if (!h || h.status === 'unknown') return [1, 0];
+        if (h.status === 'online' && h.lastCount > 0) return [0, h.lastLatencyMs || 0];
+        if (h.status === 'online') return [2, h.lastLatencyMs || 0];
+        return [3, h.lastLatencyMs || 0];
+      };
+
       const activeEclipsia = eclipsiaLoader && meta.tmdbId
-        ? missingEclipsia.filter((pv) => Boolean(eclipsiaLoader.getProviderMeta(pv)))
+        ? missingEclipsia
+            .filter((pv) => Boolean(eclipsiaLoader.getProviderMeta(pv)))
+            .sort((a, b) => {
+              const [ta, la] = getEcPriority(a);
+              const [tb, lb] = getEcPriority(b);
+              return (ta - tb) || (la - lb);
+            })
         : [];
 
-      const tasks = [
-        ...activeVega.map(async (p) => {
-          const list = await fetchRawStreamsForProvider(loader, p, meta.name, meta.year, type, season, episode, imdbId);
-          return { pv: p.value, list };
-        }),
-        ...activeEclipsia.map(async (pv) => {
-          const list = await eclipsiaLoader.fetchStreams(pv, meta.tmdbId, type, season, episode);
-          return { pv, list };
-        }),
-      ];
+      const runDeduped = (pv, fn) => {
+        const key = `p:${pv}:${type}:${id}`;
+        if (inFlightProviderTasks.has(key)) {
+          return inFlightProviderTasks.get(key);
+        }
+        const taskPromise = Promise.resolve()
+          .then(fn)
+          .finally(() => {
+            inFlightProviderTasks.delete(key);
+          });
+        inFlightProviderTasks.set(key, taskPromise);
+        return taskPromise;
+      };
 
-      const results = await Promise.allSettled(tasks);
+      const [vegaResults, ecResults] = await Promise.all([
+        runWithConcurrency(activeVega, VEGA_CONCURRENCY, (p) =>
+          runDeduped(p.value, async () => {
+            const list = await fetchRawStreamsForProvider(loader, p, meta.name, meta.year, type, season, episode, imdbId);
+            return { pv: p.value, list, ok: true };
+          })
+        ),
+        runWithConcurrency(activeEclipsia, ECLIPSIA_CONCURRENCY, (pv) =>
+          runDeduped(pv, async () => {
+            if (typeof eclipsiaLoader.fetchStreamsDetailed === 'function') {
+              const res = await eclipsiaLoader.fetchStreamsDetailed(pv, meta.tmdbId, type, season, episode);
+              return { pv, list: res.streams, ok: Boolean(res.ok) };
+            }
+            const list = await eclipsiaLoader.fetchStreams(pv, meta.tmdbId, type, season, episode);
+            return { pv, list, ok: true };
+          })
+        ),
+      ]);
+
       const rawNew = [];
-      for (const r of results) {
-        if (r.status === 'fulfilled' && r.value && Array.isArray(r.value.list) && r.value.list.length > 0) {
-          rawNew.push(...r.value.list);
+      for (const r of [...vegaResults, ...ecResults]) {
+        if (r.status !== 'fulfilled' || !r.value) continue;
+        const { pv, list, ok } = r.value;
+        if (Array.isArray(list) && list.length > 0) {
+          rawNew.push(...list);
+        } else if (ok && String(pv).startsWith('ec_')) {
+          emptyStreamCache.set(`p:${pv}:${type}:${id}`, true);
         }
       }
 
       const enrichedNew = await enrichStreamsWithProbe(rawNew);
-      // Cache each provider's non-empty result independently so flaky runs never poison combined Vega Bridge
+      // Cache each provider's non-empty result independently so flaky runs never poison other providers
       const grouped = new Map();
       for (const s of enrichedNew) {
         if (!s || !s.providerValue) continue;
