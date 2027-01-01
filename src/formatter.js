@@ -202,14 +202,20 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
     streams = nonDead;
   }
 
-  // Sort & prioritize: verified playable (ok) -> unknown -> blocked (403/426/429/5xx)
+  // Sort & prioritize: verified fast (ok) -> verified slow (<500 KB/s) -> unknown -> blocked (403/426/429/5xx)
   const PROBE_RANK = { ok: 0, unknown: 1, blocked: 2, dead: 3 };
+  const SLOW_SPEED_KBPS = 500;
+  const getTier = (s) => {
+    const base = PROBE_RANK[s.probeState] ?? 1;
+    if (base === 0 && s.speedKbPs > 0 && s.speedKbPs < SLOW_SPEED_KBPS) return 0.5;
+    return base;
+  };
   const providerOrder = new Map((config.providers || []).map((p, idx) => [p, idx]));
   const preferredLangs = new Set(config.preferredLangs || []);
 
   streams.sort((a, b) => {
-    const ra = PROBE_RANK[a.probeState] ?? 1;
-    const rb = PROBE_RANK[b.probeState] ?? 1;
+    const ra = getTier(a);
+    const rb = getTier(b);
     if (ra !== rb) return ra - rb;
 
     if (preferredLangs.size > 0) {
@@ -237,6 +243,10 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
     }
 
     if (a.qualityRank !== b.qualityRank) return b.qualityRank - a.qualityRank;
+    // Within same quality, prefer faster measured throughput before larger file size
+    const sa = Number(a.speedKbPs) || 0;
+    const sb = Number(b.speedKbPs) || 0;
+    if (sa !== sb && Math.abs(sa - sb) >= 300) return sb - sa;
     if (a.sizeMb !== b.sizeMb) return b.sizeMb - a.sizeMb;
     const pa = providerOrder.has(a.providerValue) ? providerOrder.get(a.providerValue) : 999;
     const pb = providerOrder.has(b.providerValue) ? providerOrder.get(b.providerValue) : 999;
@@ -254,6 +264,14 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
     });
   }
 
+  const formatSpeed = (kbPs) => {
+    const n = Number(kbPs) || 0;
+    if (n <= 0) return '';
+    const icon = n < SLOW_SPEED_KBPS ? '🐢' : '⚡';
+    if (n >= 1024) return `${icon} ${(n / 1024).toFixed(1)} MB/s`;
+    return `${icon} ${Math.round(n)} KB/s`;
+  };
+
   // Format into Stremio Stream objects
   return streams.map((s) => {
     const qualityLabel = s.quality === 'unknown' ? 'HD' : s.quality.toUpperCase();
@@ -263,15 +281,17 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
         : s.probeState === 'dead'
           ? '⚠️ Dead'
           : '';
+    const speedTag = s.probeState === 'ok' ? formatSpeed(s.speedKbPs) : '';
     const tagsList = [
       ...(statusTag ? [statusTag] : []),
+      ...(speedTag ? [speedTag] : []),
       ...(s.tag ? [s.tag] : []),
       ...(Array.isArray(s.tags) ? s.tags : []),
       ...s.techTags,
     ]
       .filter(Boolean)
       .filter((v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i)
-      .slice(0, 4);
+      .slice(0, 5);
 
     const typeUpper = String(s.type || 'mp4').toUpperCase();
     const langText = s.langLabels.length > 0 ? `🔊 ${s.langLabels.slice(0, 3).join(' / ')}` : '';

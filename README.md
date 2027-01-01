@@ -54,6 +54,7 @@ The bridge automatically detects Termux (`TERMUX_VERSION` / `PREFIX`) and tunes 
 | `VEGA_LINK_CONCURRENCY` | **`6`** | `4` |
 | `PROBE_CONCURRENCY` | **`16`** | `10` |
 | `MAX_PROBED_STREAMS` | **`40`** | `32` |
+| Speed test (`256 KB`) + Eclipsia dead-link check | **ON (`⚡ MB/s` / `🐢 KB/s`)** | OFF (saves cloud bandwidth) |
 | Loopback (`127.0.0.1`) rate limit | **Exempt** | Limited per IP |
 | Profile storage | **Persistent phone disk** | Ephemeral (unless Gist/Upstash set) |
 

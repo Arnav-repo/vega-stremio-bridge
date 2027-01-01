@@ -3,9 +3,19 @@
 const axios = require('axios');
 const NodeCache = require('node-cache');
 const { COMMON_HEADERS } = require('./vegaLoader');
-const { RUNTIME_DEFAULTS } = require('./runtimeEnv');
+const { IS_TERMUX, RUNTIME_DEFAULTS } = require('./runtimeEnv');
 
-const probeCache = new NodeCache({ stdTTL: 60 * 60, checkperiod: 300 }); // default 1h cache for 'ok'
+const SPEED_PROBE_ENABLED =
+  process.env.SPEED_PROBE === '1'
+    ? true
+    : process.env.SPEED_PROBE === '0'
+      ? false
+      : IS_TERMUX;
+const SPEED_SAMPLE_BYTES = 256 * 1024; // 256 KB real throughput sample (Termux only)
+const SPEED_SAMPLE_MS = 1400; // cap speed read window per stream
+const OK_CACHE_TTL_SEC = SPEED_PROBE_ENABLED ? 60 * 30 : 60 * 60; // 30m on Termux (mobile speed fluctuates), 60m on Cloud
+
+const probeCache = new NodeCache({ stdTTL: OK_CACHE_TTL_SEC, checkperiod: 300 });
 const DEAD_CACHE_TTL_SEC = 60 * 10; // 10m cache for dead/blocked so recovered CDNs come back quickly
 const PROBE_TIMEOUT_MS = 2200;
 const MAX_PROBED_STREAMS = RUNTIME_DEFAULTS.maxProbedStreams;
@@ -167,6 +177,35 @@ async function readTinySnippet(stream, maxBytes = 512) {
   });
 }
 
+async function measureStreamSpeed(stream, maxBytes = SPEED_SAMPLE_BYTES, maxMs = SPEED_SAMPLE_MS) {
+  if (!stream || typeof stream.on !== 'function') return 0;
+  return new Promise((resolve) => {
+    let bytes = 0;
+    let firstByteAt = 0;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      try { stream.destroy(); } catch {}
+      if (!firstByteAt || bytes < 16 * 1024) return resolve(0);
+      const elapsedSec = Math.max(0.08, (Date.now() - firstByteAt) / 1000);
+      const kbPs = Math.round((bytes / 1024) / elapsedSec);
+      resolve(Math.min(kbPs, 50000));
+    };
+    const timer = setTimeout(finish, maxMs);
+    stream.on('data', (chunk) => {
+      if (!firstByteAt) firstByteAt = Date.now();
+      bytes += chunk.length;
+      if (bytes >= maxBytes) {
+        clearTimeout(timer);
+        finish();
+      }
+    });
+    stream.on('end', () => { clearTimeout(timer); finish(); });
+    stream.on('error', () => { clearTimeout(timer); finish(); });
+  });
+}
+
 async function probeSingleStream(stream) {
   const url = stream && stream.link;
   if (!url || !/^https?:\/\//i.test(url)) return {};
@@ -176,9 +215,16 @@ async function probeSingleStream(stream) {
   const isM3u8 = typeLower.includes('m3u8') || /\.m3u8(\?|$)/i.test(url);
   const isEclipsia = String(stream.providerValue || '').startsWith('ec_');
 
-  // Keep Eclipsia ultra-fast: skip probing when metadata is already present
-  if (isEclipsia && (isM3u8 || hasSufficientMetadata(stream, urlFilename))) {
-    return { filename: urlFilename, sizeBytes: stream.sizeBytes || 0, probeState: 'unknown', probeStatus: 0 };
+  // On Cloud (Render Free), keep Eclipsia ultra-fast by skipping probing when metadata is present.
+  // On Termux (SPEED_PROBE_ENABLED), probe Eclipsia too so dead 401/403/500 links are caught!
+  if (!SPEED_PROBE_ENABLED && isEclipsia && (isM3u8 || hasSufficientMetadata(stream, urlFilename))) {
+    return {
+      filename: urlFilename,
+      sizeBytes: stream.sizeBytes || 0,
+      probeState: 'unknown',
+      probeStatus: 0,
+      speedKbPs: 0,
+    };
   }
 
   const cacheKey = getCacheKey(url);
@@ -189,6 +235,7 @@ async function probeSingleStream(stream) {
       sizeBytes: cached.sizeBytes || stream.sizeBytes || 0,
       probeState: cached.probeState || 'unknown',
       probeStatus: cached.probeStatus || 0,
+      speedKbPs: cached.speedKbPs || 0,
     };
   }
 
@@ -201,9 +248,10 @@ async function probeSingleStream(stream) {
   let filename = urlFilename;
   let probeState = 'unknown';
   let probeStatus = 0;
+  let speedKbPs = 0;
 
-  // Attempt 1: fast HEAD for non-HLS when metadata is missing
-  if (!isM3u8 && !hasSufficientMetadata(stream, urlFilename)) {
+  // Attempt 1: fast HEAD for non-HLS when metadata is missing (skip on speed-probe mode so GET measures both)
+  if (!SPEED_PROBE_ENABLED && !isM3u8 && !hasSufficientMetadata(stream, urlFilename)) {
     try {
       const head = await axios.head(url, {
         headers,
@@ -226,11 +274,13 @@ async function probeSingleStream(stream) {
     }
   }
 
-  // Attempt 2: Range: bytes=0-0 GET (also verifies actual status/body for Vega streams & HLS)
+  // Attempt 2: Range GET (512 B on Cloud, 256 KB speed sample on Termux for non-HLS)
+  const shouldMeasureSpeed = SPEED_PROBE_ENABLED && !isM3u8;
+  const rangeEnd = shouldMeasureSpeed ? SPEED_SAMPLE_BYTES - 1 : 511;
   if (probeState === 'unknown' || (!sizeBytes && !isM3u8 && probeState === 'ok')) {
     try {
       const res = await axios.get(url, {
-        headers: { ...headers, Range: isM3u8 ? 'bytes=0-511' : 'bytes=0-511' },
+        headers: { ...headers, Range: `bytes=0-${rangeEnd}` },
         responseType: 'stream',
         timeout: PROBE_TIMEOUT_MS,
         maxRedirects: 5,
@@ -241,8 +291,6 @@ async function probeSingleStream(stream) {
       let snippet = '';
       if (res.status === 401 || res.status === 403 || res.status === 404) {
         snippet = await readTinySnippet(res.data, 512);
-      } else if (res.data && typeof res.data.destroy === 'function') {
-        res.data.destroy();
       }
 
       if (res.status >= 200 && res.status < 300 && !isM3u8) {
@@ -256,14 +304,21 @@ async function probeSingleStream(stream) {
         const cdName = parseContentDispositionFilename(res.headers['content-disposition']);
         if (cdName && !filename) filename = cdName;
       }
+
       probeState = classifyProbeStatus(res.status, res.headers, snippet, url, isM3u8);
+
+      if (shouldMeasureSpeed && probeState === 'ok') {
+        speedKbPs = await measureStreamSpeed(res.data);
+      } else if (res.data && typeof res.data.destroy === 'function') {
+        res.data.destroy();
+      }
     } catch {
       // Non-fatal: leave as 'unknown' so we never falsely drop working streams on timeouts
     }
   }
 
-  const info = { filename, sizeBytes, probeState, probeStatus };
-  const ttl = probeState === 'ok' ? 60 * 60 : DEAD_CACHE_TTL_SEC;
+  const info = { filename, sizeBytes, probeState, probeStatus, speedKbPs };
+  const ttl = probeState === 'ok' ? OK_CACHE_TTL_SEC : DEAD_CACHE_TTL_SEC;
   if (probeState !== 'unknown') {
     probeCache.set(cacheKey, info, ttl);
   }
@@ -314,6 +369,7 @@ async function enrichStreamsWithProbe(rawStreams) {
       sizeBytes: (probed && probed.sizeBytes) || s.sizeBytes || 0,
       probeState: (probed && probed.probeState) || s.probeState || 'unknown',
       probeStatus: (probed && probed.probeStatus) || s.probeStatus || 0,
+      speedKbPs: (probed && probed.speedKbPs) || s.speedKbPs || 0,
     };
   });
 }
