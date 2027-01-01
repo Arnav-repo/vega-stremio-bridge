@@ -3,7 +3,7 @@
 const NodeCache = require('node-cache');
 const axios = require('axios');
 const { filterAndFormatStreams } = require('./formatter');
-const { createSignedProxyUrl } = require('./proxy');
+const { createSignedProxyUrl, createSignedTurboUrl } = require('./proxy');
 const { enrichStreamsWithProbe } = require('./streamProbe');
 const { RUNTIME_DEFAULTS } = require('./runtimeEnv');
 
@@ -981,6 +981,7 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
     await eclipsiaLoader.sync(eclipsiaLoader.manifest.length === 0).catch(() => {});
   }
   const signProxyUrl = (u, h, t) => createSignedProxyUrl(publicBaseUrl, u, h, t);
+  const signTurboUrl = (u, h, t) => createSignedTurboUrl(publicBaseUrl, u, h, t);
 
   // Case 1: Custom Vega ID
   if (String(id).startsWith('vega:')) {
@@ -1021,7 +1022,7 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
         }
       }
       const enriched = await enrichStreamsWithProbe(raw);
-      const formatted = filterAndFormatStreams(enriched, config, { signProxyUrl, sourceFilter });
+      const formatted = filterAndFormatStreams(enriched, config, { signProxyUrl, signTurboUrl, sourceFilter });
       loader.recordHealth(providerValue, true, Date.now() - start);
       return { streams: formatted };
     } catch (err) {
@@ -1162,7 +1163,7 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
   }
 
   return {
-    streams: filterAndFormatStreams([...cachedStreams, ...newlyFetched], config, { signProxyUrl, sourceFilter }),
+    streams: filterAndFormatStreams([...cachedStreams, ...newlyFetched], config, { signProxyUrl, signTurboUrl, sourceFilter }),
   };
 }
 

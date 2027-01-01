@@ -180,6 +180,7 @@
             preferredLangs: Array.isArray(raw.pl) ? raw.pl : [],
             formatterPreset: raw.fp || 'modern',
             useProxy: raw.px === 1,
+            turboBoost: raw.tb === 1,
           };
           state.profiles.push(imported);
           state.activeProfileId = importedId;
@@ -480,6 +481,7 @@
     $('includeUnknownQuality').checked = profile.includeUnknownQuality !== false;
     $('blockCam').checked = Boolean(profile.blockCam);
     $('useProxy').checked = Boolean(profile.useProxy);
+    $('turboBoost').checked = Boolean(profile.turboBoost);
     $('maxPerResolution').value = String(profile.maxPerResolution || 0);
     $('minSizeMb').value = String(profile.minSizeMb || 0);
     $('maxSizeGb').value = String(profile.maxSizeGb || 0);
@@ -694,6 +696,7 @@
     bindCheck('includeUnknownQuality', 'includeUnknownQuality');
     bindCheck('blockCam', 'blockCam');
     bindCheck('useProxy', 'useProxy');
+    bindCheck('turboBoost', 'turboBoost');
     bindCheck('enableCatalogs', 'enableCatalogs');
     bindVal('maxPerResolution', 'maxPerResolution', true);
     bindVal('minSizeMb', 'minSizeMb', true);

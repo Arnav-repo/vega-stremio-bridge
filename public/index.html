@@ -171,6 +171,13 @@
             </div>
             <input type="checkbox" id="useProxy" class="switch" />
           </label>
+          <label class="toggle-row">
+            <div>
+              <strong>⚡ Turbo Range Booster (Termux)</strong>
+              <p class="muted">4× parallel Range prefetch for faster buffering on direct MP4/MKV (auto-fallbacks safely)</p>
+            </div>
+            <input type="checkbox" id="turboBoost" class="switch" />
+          </label>
         </div>
 
         <div class="divider"></div>
@@ -223,6 +230,7 @@
             <span>Sort Streams By</span>
             <select id="sortBy">
               <option value="quality">Highest Quality First</option>
+              <option value="speed">Fastest Speed First (Termux)</option>
               <option value="size">Largest Size First</option>
               <option value="provider">Provider Order</option>
             </select>

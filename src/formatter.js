@@ -159,7 +159,7 @@ function applyTemplate(tpl, vars) {
 }
 
 function filterAndFormatStreams(rawStreams, config, helpers = {}) {
-  const { signProxyUrl } = helpers;
+  const { signProxyUrl, signTurboUrl } = helpers;
   const preset = FORMATTER_PRESETS[config.formatterPreset] || FORMATTER_PRESETS.modern;
 
   // Deduplicate by exact link
@@ -202,12 +202,19 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
     streams = nonDead;
   }
 
-  // Sort & prioritize: verified fast (ok) -> verified slow (<500 KB/s) -> unknown -> blocked (403/426/429/5xx)
+  // Sort & prioritize: verified fast (ok) -> verified slow for its quality -> unknown -> blocked (403/426/429/5xx)
   const PROBE_RANK = { ok: 0, unknown: 1, blocked: 2, dead: 3 };
-  const SLOW_SPEED_KBPS = 500;
+  const getSlowSpeedThresholdKbPs = (quality) => {
+    switch (quality) {
+      case '2160p': return 2500; // ~2.5 MB/s (20 Mbps) minimum for 4K
+      case '1080p': return 1000; // ~1.0 MB/s (8 Mbps) minimum for smooth 1080p
+      case '720p': return 550;   // ~550 KB/s (4.4 Mbps)
+      default: return 350;       // 480p / 360p / unknown
+    }
+  };
   const getTier = (s) => {
     const base = PROBE_RANK[s.probeState] ?? 1;
-    if (base === 0 && s.speedKbPs > 0 && s.speedKbPs < SLOW_SPEED_KBPS) return 0.5;
+    if (base === 0 && s.speedKbPs > 0 && s.speedKbPs < getSlowSpeedThresholdKbPs(s.quality)) return 0.5;
     return base;
   };
   const providerOrder = new Map((config.providers || []).map((p, idx) => [p, idx]));
@@ -228,6 +235,14 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
       const pa = providerOrder.has(a.providerValue) ? providerOrder.get(a.providerValue) : 999;
       const pb = providerOrder.has(b.providerValue) ? providerOrder.get(b.providerValue) : 999;
       if (pa !== pb) return pa - pb;
+    }
+
+    if (config.sortBy === 'speed') {
+      const sa = Number(a.speedKbPs) || 0;
+      const sb = Number(b.speedKbPs) || 0;
+      if (sa !== sb) return sb - sa;
+      if (a.qualityRank !== b.qualityRank) return b.qualityRank - a.qualityRank;
+      return b.sizeMb - a.sizeMb;
     }
 
     if (config.sortBy === 'size') {
@@ -264,10 +279,10 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
     });
   }
 
-  const formatSpeed = (kbPs) => {
+  const formatSpeed = (kbPs, quality) => {
     const n = Number(kbPs) || 0;
     if (n <= 0) return '';
-    const icon = n < SLOW_SPEED_KBPS ? '🐢' : '⚡';
+    const icon = n < getSlowSpeedThresholdKbPs(quality) ? '🐢' : '⚡';
     if (n >= 1024) return `${icon} ${(n / 1024).toFixed(1)} MB/s`;
     return `${icon} ${Math.round(n)} KB/s`;
   };
@@ -281,7 +296,7 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
         : s.probeState === 'dead'
           ? '⚠️ Dead'
           : '';
-    const speedTag = s.probeState === 'ok' ? formatSpeed(s.speedKbPs) : '';
+    const speedTag = s.probeState === 'ok' ? formatSpeed(s.speedKbPs, s.quality) : '';
     const tagsList = [
       ...(statusTag ? [statusTag] : []),
       ...(speedTag ? [speedTag] : []),
@@ -324,6 +339,7 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
     const title = applyTemplate(preset.descTemplate, vars) || vars.server;
 
     const hasHeaders = s.headers && typeof s.headers === 'object' && Object.keys(s.headers).length > 0;
+    const isHls = String(s.type || '').toLowerCase().includes('m3u8') || /\.m3u8(\?|$)/i.test(s.link);
     let finalUrl = s.link;
     const behaviorHints = {
       notWebReady: Boolean(hasHeaders && !config.useProxy),
@@ -333,6 +349,9 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
 
     if (config.useProxy && typeof signProxyUrl === 'function') {
       finalUrl = signProxyUrl(s.link, s.headers || {}, s.type || '');
+      behaviorHints.notWebReady = false;
+    } else if (config.turboBoost && !isHls && typeof signTurboUrl === 'function') {
+      finalUrl = signTurboUrl(s.link, s.headers || {}, s.type || '');
       behaviorHints.notWebReady = false;
     } else if (hasHeaders) {
       behaviorHints.proxyHeaders = {

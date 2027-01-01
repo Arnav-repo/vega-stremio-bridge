@@ -144,6 +144,10 @@ Use Render if you want a **public HTTPS link** to share with friends:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `PROXY_SECRET` | random per boot | HMAC secret for signed `/proxy/*` URLs |
+| `TURBO_CONNECTIONS` | `4` Termux / `2` Cloud | Parallel Range prefetch workers for `/proxy/turbo` (`1`–`6`) |
+| `TURBO_CHUNK_BYTES` | `2097152` (2 MB) | Chunk size for `/proxy/turbo` (`512 KB`–`4 MB`) |
+| `SPEED_SAMPLE_BYTES` | `524288` (512 KB) | Throughput sample size for Termux speed badges |
+| `SPEED_SAMPLE_MS` | `1800` | Max ms window per speed probe sample |
 | `VEGA_DEBUG` | *(off)* | Set `1` to enable verbose provider console logs |
 
 ---

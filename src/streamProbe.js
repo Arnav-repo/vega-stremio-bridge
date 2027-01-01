@@ -11,8 +11,14 @@ const SPEED_PROBE_ENABLED =
     : process.env.SPEED_PROBE === '0'
       ? false
       : IS_TERMUX;
-const SPEED_SAMPLE_BYTES = 256 * 1024; // 256 KB real throughput sample (Termux only)
-const SPEED_SAMPLE_MS = 1400; // cap speed read window per stream
+const SPEED_SAMPLE_BYTES = Math.max(
+  128 * 1024,
+  Math.min(2 * 1024 * 1024, parseInt(process.env.SPEED_SAMPLE_BYTES || String(512 * 1024), 10) || 512 * 1024)
+); // 512 KB real throughput sample (Termux only)
+const SPEED_SAMPLE_MS = Math.max(
+  800,
+  Math.min(4000, parseInt(process.env.SPEED_SAMPLE_MS || '1800', 10) || 1800)
+); // cap speed read window per stream
 const OK_CACHE_TTL_SEC = SPEED_PROBE_ENABLED ? 60 * 30 : 60 * 60; // 30m on Termux (mobile speed fluctuates), 60m on Cloud
 
 const probeCache = new NodeCache({ stdTTL: OK_CACHE_TTL_SEC, checkperiod: 300 });
@@ -187,8 +193,8 @@ async function measureStreamSpeed(stream, maxBytes = SPEED_SAMPLE_BYTES, maxMs =
       if (done) return;
       done = true;
       try { stream.destroy(); } catch {}
-      if (!firstByteAt || bytes < 16 * 1024) return resolve(0);
-      const elapsedSec = Math.max(0.08, (Date.now() - firstByteAt) / 1000);
+      if (!firstByteAt || bytes < 32 * 1024) return resolve(0);
+      const elapsedSec = Math.max(0.05, (Date.now() - firstByteAt) / 1000);
       const kbPs = Math.round((bytes / 1024) / elapsedSec);
       resolve(Math.min(kbPs, 50000));
     };

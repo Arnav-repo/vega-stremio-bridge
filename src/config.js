@@ -63,10 +63,11 @@ const DEFAULT_CONFIG = {
   minSizeMb: 0,
   maxSizeGb: 0, // 0 = unlimited
   groupBy: 'default', // default | provider | quality
-  sortBy: 'quality', // quality | size | provider
+  sortBy: 'quality', // quality | speed | size | provider
   preferredLangs: [], // e.g. ['hi', 'en']
   formatterPreset: 'modern',
   useProxy: false,
+  turboBoost: false,
   catalogMode: 'providers', // 'providers' (default per-provider rows) | 'unified' (optional TMDB/IMDb style)
 };
 
@@ -85,7 +86,7 @@ function normalizeConfig(input) {
   const preferredLangs = sanitizeStringArray(src.preferredLangs, 20).map((l) => l.toLowerCase());
   const formatterPreset = FORMATTER_PRESETS[src.formatterPreset] ? src.formatterPreset : 'modern';
   const groupBy = ['default', 'provider', 'quality'].includes(src.groupBy) ? src.groupBy : 'default';
-  const sortBy = ['quality', 'size', 'provider'].includes(src.sortBy) ? src.sortBy : 'quality';
+  const sortBy = ['quality', 'speed', 'size', 'provider'].includes(src.sortBy) ? src.sortBy : 'quality';
   const catalogMode = ['unified', 'providers'].includes(src.catalogMode) ? src.catalogMode : 'providers';
 
   return {
@@ -104,6 +105,7 @@ function normalizeConfig(input) {
     preferredLangs,
     formatterPreset,
     useProxy: Boolean(src.useProxy),
+    turboBoost: Boolean(src.turboBoost),
     catalogMode,
   };
 }
@@ -127,6 +129,7 @@ function encodeConfig(cfg) {
     pl: n.preferredLangs,
     fp: n.formatterPreset,
     px: n.useProxy ? 1 : 0,
+    tb: n.turboBoost ? 1 : 0,
     cm: n.catalogMode,
   };
   return Buffer.from(JSON.stringify(compact), 'utf8').toString('base64url');
@@ -156,6 +159,7 @@ function decodeConfig(token) {
         preferredLangs: raw.pl ?? raw.preferredLangs,
         formatterPreset: raw.fp ?? raw.formatterPreset,
         useProxy: raw.px !== undefined ? Boolean(raw.px) : raw.useProxy,
+        turboBoost: raw.tb !== undefined ? Boolean(raw.tb) : raw.turboBoost,
         catalogMode: raw.cm ?? raw.catalogMode,
       });
     }
