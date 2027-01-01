@@ -4,10 +4,12 @@ const axios = require('axios');
 const NodeCache = require('node-cache');
 const { COMMON_HEADERS } = require('./vegaLoader');
 
-const probeCache = new NodeCache({ stdTTL: 60 * 60, checkperiod: 300 }); // 1h cache
-const PROBE_TIMEOUT_MS = 2000;
-const MAX_PROBED_STREAMS = 18;
-const MAX_TOTAL_PROBE_MS = 2500;
+const probeCache = new NodeCache({ stdTTL: 60 * 60, checkperiod: 300 }); // default 1h cache for 'ok'
+const DEAD_CACHE_TTL_SEC = 60 * 10; // 10m cache for dead/blocked so recovered CDNs come back quickly
+const PROBE_TIMEOUT_MS = 2200;
+const MAX_PROBED_STREAMS = 32;
+const PROBE_CONCURRENCY = 10;
+const MAX_TOTAL_PROBE_MS = 3200;
 
 function parseContentDispositionFilename(header) {
   if (!header || typeof header !== 'string') return '';
@@ -35,7 +37,6 @@ function extractFilenameFromUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   try {
     const parsed = new URL(rawUrl);
-    // 1. Check response-content-disposition / filename query params (e.g. R2/S3 CF Storage)
     for (const key of ['response-content-disposition', 'filename', 'file', 'title', 'name']) {
       const val = parsed.searchParams.get(key);
       if (!val) continue;
@@ -45,7 +46,6 @@ function extractFilenameFromUrl(rawUrl) {
         return val.trim();
       }
     }
-    // 2. Check last pathname segment if it looks like a media filename
     const segments = parsed.pathname.split('/').filter(Boolean);
     const last = segments[segments.length - 1] || '';
     if (last) {
@@ -74,7 +74,6 @@ function parseContentRangeTotal(contentRange) {
 function getCacheKey(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
-    // Include pathname + file id param, drop expiring signatures
     const id = parsed.searchParams.get('id') || parsed.searchParams.get('file') || '';
     return `${parsed.origin}${parsed.pathname}${id ? `?id=${id}` : ''}`;
   } catch {
@@ -93,11 +92,78 @@ function hasSufficientMetadata(stream, urlFilename) {
   const hasQuality = EXPLICIT_QUALITY_RE.test(metaText);
   const hasSize = EXPLICIT_SIZE_RE.test(metaText);
   if (hasQuality && hasSize) return true;
-  // Eclipsia scrapers typically supply quality/size directly; skip slow extra CDN probes for them
   if (String(stream.providerValue || '').startsWith('ec_') && (hasQuality || hasSize)) {
     return true;
   }
   return false;
+}
+
+function classifyProbeStatus(status, headers, bodySnippet, url, isM3u8) {
+  const ct = String((headers && headers['content-type']) || '').toLowerCase();
+  const cfMitigated = String((headers && headers['cf-mitigated']) || '').toLowerCase();
+  const snippet = String(bodySnippet || '').toLowerCase();
+  const urlLower = String(url || '').toLowerCase();
+
+  if (status >= 200 && status < 300) {
+    // Reject HTML error pages returned with 200 OK (e.g. Gofile without headers or dead embeds)
+    if (ct.includes('text/html') && !isM3u8) {
+      return 'blocked';
+    }
+    return 'ok';
+  }
+  if (status === 410) return 'dead';
+  if (status === 404) {
+    if (cfMitigated === 'challenge') return 'blocked';
+    return 'dead';
+  }
+  if (status === 401) {
+    if (
+      urlLower.includes('r2.cloudflarestorage.com') ||
+      ct.includes('application/xml') ||
+      snippet.includes('<code') ||
+      snippet.includes('unauthorized')
+    ) {
+      return 'dead';
+    }
+    return 'blocked';
+  }
+  if (status === 403) {
+    if (cfMitigated === 'challenge') return 'blocked';
+    if (/file not found|no such file|has been deleted|does not exist|removed/i.test(snippet)) {
+      return 'dead';
+    }
+    return 'blocked';
+  }
+  if (status === 426 || status === 429 || status === 451 || status >= 500) {
+    return 'blocked';
+  }
+  return 'unknown';
+}
+
+async function readTinySnippet(stream, maxBytes = 512) {
+  if (!stream || typeof stream.on !== 'function') return '';
+  return new Promise((resolve) => {
+    const chunks = [];
+    let total = 0;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      try { stream.destroy(); } catch {}
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    };
+    const timer = setTimeout(finish, 600);
+    stream.on('data', (chunk) => {
+      chunks.push(chunk);
+      total += chunk.length;
+      if (total >= maxBytes) {
+        clearTimeout(timer);
+        finish();
+      }
+    });
+    stream.on('end', () => { clearTimeout(timer); finish(); });
+    stream.on('error', () => { clearTimeout(timer); finish(); });
+  });
 }
 
 async function probeSingleStream(stream) {
@@ -106,13 +172,12 @@ async function probeSingleStream(stream) {
 
   const urlFilename = extractFilenameFromUrl(url);
   const typeLower = String(stream.type || '').toLowerCase();
-  // Skip probing live/HLS playlists (no single Content-Length) or streams with full metadata
-  if (
-    typeLower.includes('m3u8') ||
-    /\.m3u8(\?|$)/i.test(url) ||
-    hasSufficientMetadata(stream, urlFilename)
-  ) {
-    return { filename: urlFilename, sizeBytes: stream.sizeBytes || 0 };
+  const isM3u8 = typeLower.includes('m3u8') || /\.m3u8(\?|$)/i.test(url);
+  const isEclipsia = String(stream.providerValue || '').startsWith('ec_');
+
+  // Keep Eclipsia ultra-fast: skip probing when metadata is already present
+  if (isEclipsia && (isM3u8 || hasSufficientMetadata(stream, urlFilename))) {
+    return { filename: urlFilename, sizeBytes: stream.sizeBytes || 0, probeState: 'unknown', probeStatus: 0 };
   }
 
   const cacheKey = getCacheKey(url);
@@ -120,7 +185,9 @@ async function probeSingleStream(stream) {
   if (cached) {
     return {
       filename: cached.filename || urlFilename,
-      sizeBytes: cached.sizeBytes || 0,
+      sizeBytes: cached.sizeBytes || stream.sizeBytes || 0,
+      probeState: cached.probeState || 'unknown',
+      probeStatus: cached.probeStatus || 0,
     };
   }
 
@@ -129,53 +196,90 @@ async function probeSingleStream(stream) {
     ...(stream.headers && typeof stream.headers === 'object' ? stream.headers : {}),
   };
 
-  let sizeBytes = 0;
+  let sizeBytes = stream.sizeBytes || 0;
   let filename = urlFilename;
+  let probeState = 'unknown';
+  let probeStatus = 0;
 
-  // Attempt 1: fast HEAD request
-  try {
-    const head = await axios.head(url, {
-      headers,
-      timeout: PROBE_TIMEOUT_MS,
-      maxRedirects: 5,
-      validateStatus: (s) => s >= 200 && s < 400,
-    });
-    const cl = parseInt(head.headers['content-length'] || '0', 10);
-    if (Number.isFinite(cl) && cl > 1024 * 1024) sizeBytes = cl;
-    const cdName = parseContentDispositionFilename(head.headers['content-disposition']);
-    if (cdName) filename = cdName;
-  } catch {
-    // Fall through to Range GET probe (needed for R2/S3 signed GET-only URLs like CF Storage)
-  }
-
-  // Attempt 2: Range: bytes=0-0 GET if size still missing
-  if (!sizeBytes) {
+  // Attempt 1: fast HEAD for non-HLS when metadata is missing
+  if (!isM3u8 && !hasSufficientMetadata(stream, urlFilename)) {
     try {
-      const res = await axios.get(url, {
-        headers: { ...headers, Range: 'bytes=0-0' },
-        responseType: 'stream',
+      const head = await axios.head(url, {
+        headers,
         timeout: PROBE_TIMEOUT_MS,
         maxRedirects: 5,
-        validateStatus: (s) => s >= 200 && s < 300,
+        validateStatus: () => true,
       });
-      if (res.data && typeof res.data.destroy === 'function') res.data.destroy();
-      const total = parseContentRangeTotal(res.headers['content-range']);
-      if (total > 1024 * 1024) {
-        sizeBytes = total;
-      } else if (res.status === 200) {
-        const cl = parseInt(res.headers['content-length'] || '0', 10);
+      probeStatus = head.status;
+      if (head.status >= 200 && head.status < 300) {
+        const cl = parseInt(head.headers['content-length'] || '0', 10);
         if (Number.isFinite(cl) && cl > 1024 * 1024) sizeBytes = cl;
+        const cdName = parseContentDispositionFilename(head.headers['content-disposition']);
+        if (cdName) filename = cdName;
+        probeState = classifyProbeStatus(head.status, head.headers, '', url, false);
+      } else if (head.status === 401 || head.status === 404 || head.status === 410 || head.status === 426 || head.status === 429) {
+        probeState = classifyProbeStatus(head.status, head.headers, '', url, false);
       }
-      const cdName = parseContentDispositionFilename(res.headers['content-disposition']);
-      if (cdName && !filename) filename = cdName;
     } catch {
-      // Non-fatal: still return whatever we extracted from URL
+      // Fall through to Range GET probe
     }
   }
 
-  const info = { filename, sizeBytes };
-  probeCache.set(cacheKey, info);
+  // Attempt 2: Range: bytes=0-0 GET (also verifies actual status/body for Vega streams & HLS)
+  if (probeState === 'unknown' || (!sizeBytes && !isM3u8 && probeState === 'ok')) {
+    try {
+      const res = await axios.get(url, {
+        headers: { ...headers, Range: isM3u8 ? 'bytes=0-511' : 'bytes=0-511' },
+        responseType: 'stream',
+        timeout: PROBE_TIMEOUT_MS,
+        maxRedirects: 5,
+        validateStatus: () => true,
+      });
+      probeStatus = res.status;
+
+      let snippet = '';
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        snippet = await readTinySnippet(res.data, 512);
+      } else if (res.data && typeof res.data.destroy === 'function') {
+        res.data.destroy();
+      }
+
+      if (res.status >= 200 && res.status < 300 && !isM3u8) {
+        const total = parseContentRangeTotal(res.headers['content-range']);
+        if (total > 1024 * 1024) {
+          sizeBytes = total;
+        } else if (res.status === 200) {
+          const cl = parseInt(res.headers['content-length'] || '0', 10);
+          if (Number.isFinite(cl) && cl > 1024 * 1024) sizeBytes = cl;
+        }
+        const cdName = parseContentDispositionFilename(res.headers['content-disposition']);
+        if (cdName && !filename) filename = cdName;
+      }
+      probeState = classifyProbeStatus(res.status, res.headers, snippet, url, isM3u8);
+    } catch {
+      // Non-fatal: leave as 'unknown' so we never falsely drop working streams on timeouts
+    }
+  }
+
+  const info = { filename, sizeBytes, probeState, probeStatus };
+  const ttl = probeState === 'ok' ? 60 * 60 : DEAD_CACHE_TTL_SEC;
+  if (probeState !== 'unknown') {
+    probeCache.set(cacheKey, info, ttl);
+  }
   return info;
+}
+
+async function runPool(items, limit, worker) {
+  let nextIdx = 0;
+  const count = Math.min(limit, items.length);
+  const runners = Array.from({ length: count }, async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= items.length) break;
+      await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
 }
 
 async function enrichStreamsWithProbe(rawStreams) {
@@ -183,14 +287,14 @@ async function enrichStreamsWithProbe(rawStreams) {
   const toProbe = rawStreams.slice(0, MAX_PROBED_STREAMS);
   const partialResults = new Array(toProbe.length).fill(null);
 
-  const allProbes = Promise.allSettled(
-    toProbe.map((s, idx) =>
-      probeSingleStream(s).then((info) => {
-        partialResults[idx] = info;
-        return info;
-      })
-    )
-  );
+  const allProbes = runPool(toProbe, PROBE_CONCURRENCY, async (s, idx) => {
+    try {
+      partialResults[idx] = await probeSingleStream(s);
+    } catch {
+      partialResults[idx] = null;
+    }
+  });
+
   let timerId = null;
   await Promise.race([
     allProbes,
@@ -207,6 +311,8 @@ async function enrichStreamsWithProbe(rawStreams) {
       ...s,
       filename: (probed && probed.filename) || s.filename || urlFilename || '',
       sizeBytes: (probed && probed.sizeBytes) || s.sizeBytes || 0,
+      probeState: (probed && probed.probeState) || s.probeState || 'unknown',
+      probeStatus: (probed && probed.probeStatus) || s.probeStatus || 0,
     };
   });
 }
@@ -215,5 +321,6 @@ module.exports = {
   extractFilenameFromUrl,
   parseContentDispositionFilename,
   parseContentRangeTotal,
+  classifyProbeStatus,
   enrichStreamsWithProbe,
 };

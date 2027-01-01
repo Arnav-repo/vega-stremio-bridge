@@ -195,11 +195,23 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
     streams = streams.filter((s) => s.sizeMb === 0 || s.sizeMb <= maxMb);
   }
 
-  // Sort & prioritize
+  // Drop confirmed-dead streams (404/410/expired R2 401/Drive "File not found"),
+  // with safety net so we never blank out the entire list if everything failed probing.
+  const nonDead = streams.filter((s) => s.probeState !== 'dead');
+  if (nonDead.length > 0) {
+    streams = nonDead;
+  }
+
+  // Sort & prioritize: verified playable (ok) -> unknown -> blocked (403/426/429/5xx)
+  const PROBE_RANK = { ok: 0, unknown: 1, blocked: 2, dead: 3 };
   const providerOrder = new Map((config.providers || []).map((p, idx) => [p, idx]));
   const preferredLangs = new Set(config.preferredLangs || []);
 
   streams.sort((a, b) => {
+    const ra = PROBE_RANK[a.probeState] ?? 1;
+    const rb = PROBE_RANK[b.probeState] ?? 1;
+    if (ra !== rb) return ra - rb;
+
     if (preferredLangs.size > 0) {
       const aPref = a.langCodes.some((c) => preferredLangs.has(c)) ? 1 : 0;
       const bPref = b.langCodes.some((c) => preferredLangs.has(c)) ? 1 : 0;
@@ -245,7 +257,14 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
   // Format into Stremio Stream objects
   return streams.map((s) => {
     const qualityLabel = s.quality === 'unknown' ? 'HD' : s.quality.toUpperCase();
+    const statusTag =
+      s.probeState === 'blocked'
+        ? (s.probeStatus ? `⚠️ HTTP ${s.probeStatus}` : '⚠️ May be blocked')
+        : s.probeState === 'dead'
+          ? '⚠️ Dead'
+          : '';
     const tagsList = [
+      ...(statusTag ? [statusTag] : []),
       ...(s.tag ? [s.tag] : []),
       ...(Array.isArray(s.tags) ? s.tags : []),
       ...s.techTags,
