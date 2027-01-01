@@ -3,13 +3,14 @@
 const axios = require('axios');
 const NodeCache = require('node-cache');
 const { COMMON_HEADERS } = require('./vegaLoader');
+const { RUNTIME_DEFAULTS } = require('./runtimeEnv');
 
 const probeCache = new NodeCache({ stdTTL: 60 * 60, checkperiod: 300 }); // default 1h cache for 'ok'
 const DEAD_CACHE_TTL_SEC = 60 * 10; // 10m cache for dead/blocked so recovered CDNs come back quickly
 const PROBE_TIMEOUT_MS = 2200;
-const MAX_PROBED_STREAMS = 32;
-const PROBE_CONCURRENCY = 10;
-const MAX_TOTAL_PROBE_MS = 3200;
+const MAX_PROBED_STREAMS = RUNTIME_DEFAULTS.maxProbedStreams;
+const PROBE_CONCURRENCY = RUNTIME_DEFAULTS.probeConcurrency;
+const MAX_TOTAL_PROBE_MS = RUNTIME_DEFAULTS.maxTotalProbeMs;
 
 function parseContentDispositionFilename(header) {
   if (!header || typeof header !== 'string') return '';

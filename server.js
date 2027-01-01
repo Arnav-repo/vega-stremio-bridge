@@ -21,6 +21,12 @@ const {
 } = require('./src/stremioHandlers');
 const { registerProxyRoutes } = require('./src/proxy');
 const { ProfileStore, isValidProfileId } = require('./src/profileStore');
+const {
+  IS_TERMUX,
+  RUNTIME_NAME,
+  isLoopbackIp,
+  getLanIpv4Addresses,
+} = require('./src/runtimeEnv');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -49,6 +55,7 @@ app.use((req, res, next) => {
   if (RATE_SKIP_RE.test(req.path)) return next();
   const rawIp = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || 'unknown');
   const ip = rawIp.split(',')[0].trim();
+  if (isLoopbackIp(ip)) return next();
   const isProxy = req.path.startsWith('/proxy/');
   const isHeavy = !isProxy && (req.path.includes('/stream/') || req.path === '/api/sync');
   const bucketKey = `${isProxy ? 'p' : isHeavy ? 'h' : 'g'}:${ip}`;
@@ -134,6 +141,7 @@ app.get('/health', (_req, res) => {
   res.json({
     ok: true,
     status: 'healthy',
+    runtime: RUNTIME_NAME,
     providersTotal: loader.manifest.length,
     providersEnabled: loader.getEnabledProviders().length,
     eclipsiaTotal: eclipsiaLoader.manifest.length,
@@ -373,7 +381,20 @@ app.get('*', (req, res) => {
 (async () => {
   await profileStore.init();
   app.listen(PORT, HOST, () => {
-    console.log(`Vega Stremio Bridge running at http://localhost:${PORT}`);
+    console.log(`Vega Stremio Bridge (${RUNTIME_NAME}) running at http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${PORT}`);
+    if (IS_TERMUX) {
+      console.log(`  Dashboard : http://127.0.0.1:${PORT}`);
+      console.log(`  Vega      : http://127.0.0.1:${PORT}/vega/manifest.json`);
+      console.log(`  Eclipsia  : http://127.0.0.1:${PORT}/eclipsia/manifest.json`);
+      if (HOST === '0.0.0.0') {
+        const lanIps = getLanIpv4Addresses();
+        if (lanIps.length > 0) {
+          console.log(`  TV / WiFi : http://${lanIps[0]}:${PORT}`);
+        }
+      } else {
+        console.log('  Tip       : Run "vega-tv" for Wi-Fi/Hotspot TV mode.');
+      }
+    }
     // Warm up provider manifests on boot without blocking server start
     loader.sync().catch((err) => console.warn('[Boot] Initial sync deferred:', err.message));
     eclipsiaLoader.sync().catch((err) => console.warn('[Boot] Eclipsia sync deferred:', err.message));

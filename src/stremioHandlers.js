@@ -5,6 +5,7 @@ const axios = require('axios');
 const { filterAndFormatStreams } = require('./formatter');
 const { createSignedProxyUrl } = require('./proxy');
 const { enrichStreamsWithProbe } = require('./streamProbe');
+const { RUNTIME_DEFAULTS } = require('./runtimeEnv');
 
 const metaCache = new NodeCache({ stdTTL: 60 * 30, checkperiod: 120 }); // 30m
 const catalogCache = new NodeCache({ stdTTL: 60 * 10, checkperiod: 120 }); // 10m
@@ -13,9 +14,18 @@ const streamCache = new NodeCache({ stdTTL: 60 * 30, checkperiod: 120 }); // 30m
 const emptyStreamCache = new NodeCache({ stdTTL: 60 * 2, checkperiod: 60 }); // 2m negative cache for clean empty results
 const inFlightProviderTasks = new Map(); // cacheKey -> Promise<{ pv, list, ok }>
 
-const ECLIPSIA_CONCURRENCY = Math.max(1, Math.min(12, parseInt(process.env.ECLIPSIA_CONCURRENCY || '4', 10) || 4));
-const VEGA_CONCURRENCY = Math.max(1, Math.min(12, parseInt(process.env.VEGA_CONCURRENCY || '3', 10) || 3));
-const VEGA_LINK_CONCURRENCY = Math.max(1, Math.min(8, parseInt(process.env.VEGA_LINK_CONCURRENCY || '4', 10) || 4));
+const ECLIPSIA_CONCURRENCY = Math.max(
+  1,
+  Math.min(16, parseInt(process.env.ECLIPSIA_CONCURRENCY || String(RUNTIME_DEFAULTS.eclipsiaConcurrency), 10) || RUNTIME_DEFAULTS.eclipsiaConcurrency)
+);
+const VEGA_CONCURRENCY = Math.max(
+  1,
+  Math.min(12, parseInt(process.env.VEGA_CONCURRENCY || String(RUNTIME_DEFAULTS.vegaConcurrency), 10) || RUNTIME_DEFAULTS.vegaConcurrency)
+);
+const VEGA_LINK_CONCURRENCY = Math.max(
+  1,
+  Math.min(10, parseInt(process.env.VEGA_LINK_CONCURRENCY || String(RUNTIME_DEFAULTS.vegaLinkConcurrency), 10) || RUNTIME_DEFAULTS.vegaLinkConcurrency)
+);
 
 async function runWithConcurrency(items, limit, worker) {
   if (!Array.isArray(items) || items.length === 0) return [];
