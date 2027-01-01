@@ -109,9 +109,6 @@ function hasSufficientMetadata(stream, urlFilename) {
   const hasQuality = EXPLICIT_QUALITY_RE.test(metaText);
   const hasSize = EXPLICIT_SIZE_RE.test(metaText);
   if (hasQuality && hasSize) return true;
-  if (String(stream.providerValue || '').startsWith('ec_') && (hasQuality || hasSize)) {
-    return true;
-  }
   return false;
 }
 
@@ -219,19 +216,6 @@ async function probeSingleStream(stream) {
   const urlFilename = extractFilenameFromUrl(url);
   const typeLower = String(stream.type || '').toLowerCase();
   const isM3u8 = typeLower.includes('m3u8') || /\.m3u8(\?|$)/i.test(url);
-  const isEclipsia = String(stream.providerValue || '').startsWith('ec_');
-
-  // On Cloud (Render Free), keep Eclipsia ultra-fast by skipping probing when metadata is present.
-  // On Termux (SPEED_PROBE_ENABLED), probe Eclipsia too so dead 401/403/500 links are caught!
-  if (!SPEED_PROBE_ENABLED && isEclipsia && (isM3u8 || hasSufficientMetadata(stream, urlFilename))) {
-    return {
-      filename: urlFilename,
-      sizeBytes: stream.sizeBytes || 0,
-      probeState: 'unknown',
-      probeStatus: 0,
-      speedKbPs: 0,
-    };
-  }
 
   const cacheKey = getCacheKey(url);
   const cached = probeCache.get(cacheKey);

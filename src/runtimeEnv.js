@@ -13,7 +13,6 @@ const RUNTIME_NAME = IS_TERMUX ? 'termux' : 'cloud';
 
 const RUNTIME_DEFAULTS = IS_TERMUX
   ? {
-      eclipsiaConcurrency: 8,
       vegaConcurrency: 6,
       vegaLinkConcurrency: 6,
       probeConcurrency: 16,
@@ -21,7 +20,6 @@ const RUNTIME_DEFAULTS = IS_TERMUX
       maxTotalProbeMs: 3500,
     }
   : {
-      eclipsiaConcurrency: 4,
       vegaConcurrency: 3,
       vegaLinkConcurrency: 4,
       probeConcurrency: 10,

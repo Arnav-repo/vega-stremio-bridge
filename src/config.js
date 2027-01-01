@@ -13,9 +13,6 @@ const DEFAULT_PROVIDERS = [
   'katmovies',
   'luxMovies',
   'topmovies',
-  'ec_soryn',
-  'ec_karnis',
-  'ec_fendrix',
 ];
 
 const RESOLUTIONS = ['2160p', '1080p', '720p', '480p', '360p'];
@@ -80,7 +77,7 @@ function normalizeConfig(input) {
   const src = input && typeof input === 'object' ? input : {};
   const qualities = sanitizeStringArray(src.qualities, 10).filter((q) => RESOLUTIONS.includes(q));
   const providers = sanitizeStringArray(src.providers, 100).filter(
-    (p) => /^[a-zA-Z0-9_-]+$/.test(p) && p.toLowerCase() !== 'cncverse'
+    (p) => /^[a-zA-Z0-9_-]+$/.test(p) && p.toLowerCase() !== 'cncverse' && !p.startsWith('ec_')
   );
   const hiddenCatalogs = sanitizeStringArray(src.hiddenCatalogs, 150);
   const preferredLangs = sanitizeStringArray(src.preferredLangs, 20).map((l) => l.toLowerCase());

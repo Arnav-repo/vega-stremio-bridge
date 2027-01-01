@@ -8,7 +8,7 @@
     "termux": "HOST=127.0.0.1 node server.js",
     "termux:tv": "HOST=0.0.0.0 node server.js",
     "dev": "node --watch server.js",
-    "check": "node --check server.js && node --check src/runtimeEnv.js && node --check src/config.js && node --check src/profileStore.js && node --check src/vegaLoader.js && node --check src/eclipsiaLoader.js && node --check src/formatter.js && node --check src/streamProbe.js && node --check src/stremioHandlers.js && node --check src/proxy.js"
+    "check": "node --check server.js && node --check src/runtimeEnv.js && node --check src/config.js && node --check src/profileStore.js && node --check src/vegaLoader.js && node --check src/formatter.js && node --check src/streamProbe.js && node --check src/stremioHandlers.js && node --check src/proxy.js"
   },
   "dependencies": {
     "axios": "^1.7.9",

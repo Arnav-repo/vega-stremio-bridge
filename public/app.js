@@ -194,11 +194,8 @@
 
   function setDualUrls(origin, profileId) {
     const vegaUrl = `${origin}/p/${profileId}/vega/manifest.json`;
-    const eclipsiaUrl = `${origin}/p/${profileId}/eclipsia/manifest.json`;
     $('vegaUrlInput').value = vegaUrl;
     $('installVegaBtn').href = vegaUrl.replace(/^https?:\/\//i, 'stremio://');
-    $('eclipsiaUrlInput').value = eclipsiaUrl;
-    $('installEclipsiaBtn').href = eclipsiaUrl.replace(/^https?:\/\//i, 'stremio://');
   }
 
   function scheduleEncode() {
@@ -238,11 +235,10 @@
           profile.editKey = data.editKey;
           saveProfiles();
         }
-        if (data.vegaManifestUrl && data.eclipsiaManifestUrl) {
-          $('vegaUrlInput').value = data.vegaManifestUrl;
-          $('installVegaBtn').href = data.vegaManifestUrl.replace(/^https?:\/\//i, 'stremio://');
-          $('eclipsiaUrlInput').value = data.eclipsiaManifestUrl;
-          $('installEclipsiaBtn').href = data.eclipsiaManifestUrl.replace(/^https?:\/\//i, 'stremio://');
+        const liveUrl = data.vegaManifestUrl || data.manifestUrl;
+        if (liveUrl) {
+          $('vegaUrlInput').value = liveUrl;
+          $('installVegaBtn').href = liveUrl.replace(/^https?:\/\//i, 'stremio://');
         }
         setSyncBadge('ok', '● Synced');
       } catch {
@@ -307,7 +303,7 @@
       const uniVisible = UNI_CATALOG_ROWS.filter((c) => !profile.hiddenCatalogs.includes(c.id)).length;
       $('statCatalogsSub').textContent = `Unified (${uniVisible} rows)`;
     } else {
-      const visibleCats = profile.providers.filter((id) => !id.startsWith('ec_') && !profile.hiddenCatalogs.includes(id)).length;
+      const visibleCats = profile.providers.filter((id) => !profile.hiddenCatalogs.includes(id)).length;
       $('statCatalogsSub').textContent = `${Math.min(visibleCats, 18)} home rows`;
     }
 
@@ -359,7 +355,7 @@
     const filtered = state.providers.filter((p) => {
       if (state.filterCat === 'active' && !activeSet.has(p.value)) return false;
       if (
-        ['global', 'india', 'anime', 'english', 'eclipsia'].includes(state.filterCat) &&
+        ['global', 'india', 'anime', 'english'].includes(state.filterCat) &&
         String(p.type || '').toLowerCase() !== state.filterCat
       ) {
         return false;
@@ -394,16 +390,7 @@
         ? `<img src="${escapeHtml(p.icon)}" alt="" loading="lazy" onerror="this.parentElement.textContent='${escapeHtml(p.displayName.charAt(0).toUpperCase())}'" />`
         : escapeHtml(p.displayName.charAt(0).toUpperCase());
 
-      const langList = formatProviderLangs(p.langs);
-      const langsHtml =
-        p.source === 'eclipsia' && langList.length > 0
-          ? `<div class="p-langs">${langList
-              .map(
-                (l) =>
-                  `<span class="p-lang-tag${l.label === 'Hindi' ? ' lang-hi' : ''}">${escapeHtml(l.label)}</span>`
-              )
-              .join('')}</div>`
-          : '';
+      const langsHtml = '';
 
       card.innerHTML = `
         <div class="p-icon">${iconHtml}</div>
@@ -583,10 +570,10 @@
     if (heading) heading.textContent = 'Active Provider Catalog Rows';
     if (sub) sub.textContent = 'Uncheck karke kisi provider ka home row hide karein (streams phir bhi milengi)';
     const activeProviders = state.providers.filter(
-      (p) => profile.providers.includes(p.value) && !p.streamOnly && !String(p.value).startsWith('ec_')
+      (p) => profile.providers.includes(p.value) && !p.streamOnly
     );
     if (activeProviders.length === 0) {
-      wrap.innerHTML = '<div class="empty-state">Select Vega catalog providers in Sources tab (Eclipsia sources are stream-only for IMDb/TMDB titles).</div>';
+      wrap.innerHTML = '<div class="empty-state">Select Vega providers in the Sources tab to manage catalog rows.</div>';
       return;
     }
     for (const p of activeProviders) {
@@ -656,7 +643,7 @@
               (p) =>
                 !p.disabled &&
                 (p.type === 'india' ||
-                  ['vega', 'drive', 'hdhub4u', '4khdhub', 'movies4u', 'ec_soryn', 'ec_karnis', 'ec_phraxis', 'ec_mavonyx'].includes(p.value))
+                  ['vega', 'drive', 'hdhub4u', '4khdhub', 'movies4u'].includes(p.value))
             )
             .map((p) => p.value);
         } else if (type === 'anime') {
@@ -740,7 +727,6 @@
       showToast(`${label} link copied! Paste in Nuvio / Stremio.`);
     };
     $('copyVegaBtn').addEventListener('click', () => copyInputUrl('vegaUrlInput', 'Vega'));
-    $('copyEclipsiaBtn').addEventListener('click', () => copyInputUrl('eclipsiaUrlInput', 'Eclipsia'));
 
     // Sync providers
     $('syncBtn').addEventListener('click', async () => {

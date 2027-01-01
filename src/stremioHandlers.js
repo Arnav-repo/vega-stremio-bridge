@@ -14,10 +14,6 @@ const streamCache = new NodeCache({ stdTTL: 60 * 30, checkperiod: 120 }); // 30m
 const emptyStreamCache = new NodeCache({ stdTTL: 60 * 2, checkperiod: 60 }); // 2m negative cache for clean empty results
 const inFlightProviderTasks = new Map(); // cacheKey -> Promise<{ pv, list, ok }>
 
-const ECLIPSIA_CONCURRENCY = Math.max(
-  1,
-  Math.min(16, parseInt(process.env.ECLIPSIA_CONCURRENCY || String(RUNTIME_DEFAULTS.eclipsiaConcurrency), 10) || RUNTIME_DEFAULTS.eclipsiaConcurrency)
-);
 const VEGA_CONCURRENCY = Math.max(
   1,
   Math.min(12, parseInt(process.env.VEGA_CONCURRENCY || String(RUNTIME_DEFAULTS.vegaConcurrency), 10) || RUNTIME_DEFAULTS.vegaConcurrency)
@@ -335,27 +331,15 @@ async function handleUniversalCatalog(uniDef, extra) {
 }
 
 const DEFAULT_VEGA_LOGO = 'https://raw.githubusercontent.com/Arnav-repo/vega-stremio-bridge/main/public/bridge-logo.png';
-const ECLIPSIA_LOGO = 'https://eclipsia.dpdns.org/logo.png';
 
-async function buildManifest(loader, config, configToken, eclipsiaLoader = null, sourceFilter = 'vega', publicBaseUrl = '') {
-  const modeFilter = sourceFilter === 'eclipsia' ? 'eclipsia' : 'vega';
+async function buildManifest(loader, config, configToken, publicBaseUrl = '') {
   await loader.sync();
-  if (modeFilter === 'eclipsia' && eclipsiaLoader) {
-    await eclipsiaLoader.sync().catch(() => {});
-  }
   const enabledSet = new Set(config.providers || []);
   const hiddenSet = new Set(config.hiddenCatalogs || []);
-  const activeProviders =
-    modeFilter === 'eclipsia'
-      ? []
-      : loader.getAllProviders().filter((p) => enabledSet.has(p.value));
-  const activeEclipsia =
-    modeFilter === 'vega' || !eclipsiaLoader
-      ? []
-      : eclipsiaLoader.getAllProviders().filter((p) => enabledSet.has(p.value));
+  const activeProviders = loader.getAllProviders().filter((p) => enabledSet.has(p.value));
 
   const catalogs = [];
-  if (config.enableCatalogs && modeFilter === 'vega') {
+  if (config.enableCatalogs) {
     const mode = config.catalogMode || 'providers';
 
     if (mode === 'unified') {
@@ -412,33 +396,13 @@ async function buildManifest(loader, config, configToken, eclipsiaLoader = null,
     ? `org.vegabridge.${configToken.slice(0, 16).replace(/[^a-zA-Z0-9]/g, '')}`
     : 'org.vegabridge.default';
 
-  if (modeFilter === 'eclipsia') {
-    return {
-      id: `${baseId}.eclipsia`,
-      version: '1.5.1',
-      name: `Eclipsia${profileTag}`,
-      description: `${activeEclipsia.length} active Eclipsia sources for Stremio & Nuvio`,
-      logo: ECLIPSIA_LOGO,
-      resources: [
-        { name: 'stream', types: ['movie', 'series'], idPrefixes: ['tt'] },
-      ],
-      types: ['movie', 'series'],
-      idPrefixes: ['tt'],
-      catalogs: [],
-      behaviorHints: {
-        configurable: true,
-        configurationRequired: false,
-      },
-    };
-  }
-
   const vegaLogo = publicBaseUrl
     ? `${String(publicBaseUrl).replace(/\/+$/, '')}/bridge-logo.png`
     : DEFAULT_VEGA_LOGO;
 
   return {
     id: `${baseId}.vega`,
-    version: '1.5.1',
+    version: '2.0.0',
     name: `Vega${profileTag}`,
     description: `${activeProviders.length} active Vega providers for Stremio & Nuvio`,
     logo: vegaLogo,
@@ -975,11 +939,8 @@ async function fetchRawStreamsForProvider(loader, providerMeta, queryTitle, quer
   return res.streams;
 }
 
-async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoader = null, sourceFilter = 'all') {
+async function handleStream(loader, config, type, id, publicBaseUrl) {
   await loader.sync();
-  if (eclipsiaLoader) {
-    await eclipsiaLoader.sync(eclipsiaLoader.manifest.length === 0).catch(() => {});
-  }
   const signProxyUrl = (u, h, t) => createSignedProxyUrl(publicBaseUrl, u, h, t);
   const signTurboUrl = (u, h, t) => createSignedTurboUrl(publicBaseUrl, u, h, t);
 
@@ -1022,7 +983,7 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
         }
       }
       const enriched = await enrichStreamsWithProbe(raw);
-      const formatted = filterAndFormatStreams(enriched, config, { signProxyUrl, signTurboUrl, sourceFilter });
+      const formatted = filterAndFormatStreams(enriched, config, { signProxyUrl, signTurboUrl });
       loader.recordHealth(providerValue, true, Date.now() - start);
       return { streams: formatted };
     } catch (err) {
@@ -1042,7 +1003,6 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
   const requested = Array.isArray(config.providers) ? config.providers : [];
   const cachedStreams = [];
   const missingVega = [];
-  const missingEclipsia = [];
 
   for (const pv of requested) {
     const key = `p:${pv}:${type}:${id}`;
@@ -1054,15 +1014,11 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
     if (emptyStreamCache.get(key)) {
       continue;
     }
-    if (String(pv).startsWith('ec_')) {
-      missingEclipsia.push(pv);
-    } else {
-      missingVega.push(pv);
-    }
+    missingVega.push(pv);
   }
 
   const newlyFetched = [];
-  if (missingVega.length > 0 || missingEclipsia.length > 0) {
+  if (missingVega.length > 0) {
     const meta = await fetchCinemeta(type, imdbId);
     if (meta && meta.name) {
       const getHealthPriority = (healthMap, pv) => {
@@ -1082,16 +1038,6 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
           return (ta - tb) || (la - lb);
         });
 
-      const activeEclipsia = eclipsiaLoader && meta.tmdbId
-        ? missingEclipsia
-            .filter((pv) => Boolean(eclipsiaLoader.getProviderMeta(pv)))
-            .sort((a, b) => {
-              const [ta, la] = getHealthPriority(eclipsiaLoader.providerHealth, a);
-              const [tb, lb] = getHealthPriority(eclipsiaLoader.providerHealth, b);
-              return (ta - tb) || (la - lb);
-            })
-        : [];
-
       const runDeduped = (pv, fn) => {
         const key = `p:${pv}:${type}:${id}`;
         if (inFlightProviderTasks.has(key)) {
@@ -1106,36 +1052,24 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
         return taskPromise;
       };
 
-      const [vegaResults, ecResults] = await Promise.all([
-        runWithConcurrency(activeVega, VEGA_CONCURRENCY, (p) =>
-          runDeduped(p.value, async () => {
-            const res = await fetchRawStreamsForProviderDetailed(
-              loader,
-              p,
-              meta.name,
-              meta.year,
-              type,
-              season,
-              episode,
-              imdbId
-            );
-            return { pv: p.value, list: res.streams, ok: Boolean(res.ok) };
-          })
-        ),
-        runWithConcurrency(activeEclipsia, ECLIPSIA_CONCURRENCY, (pv) =>
-          runDeduped(pv, async () => {
-            if (typeof eclipsiaLoader.fetchStreamsDetailed === 'function') {
-              const res = await eclipsiaLoader.fetchStreamsDetailed(pv, meta.tmdbId, type, season, episode);
-              return { pv, list: res.streams, ok: Boolean(res.ok) };
-            }
-            const list = await eclipsiaLoader.fetchStreams(pv, meta.tmdbId, type, season, episode);
-            return { pv, list, ok: true };
-          })
-        ),
-      ]);
+      const vegaResults = await runWithConcurrency(activeVega, VEGA_CONCURRENCY, (p) =>
+        runDeduped(p.value, async () => {
+          const res = await fetchRawStreamsForProviderDetailed(
+            loader,
+            p,
+            meta.name,
+            meta.year,
+            type,
+            season,
+            episode,
+            imdbId
+          );
+          return { pv: p.value, list: res.streams, ok: Boolean(res.ok) };
+        })
+      );
 
       const rawNew = [];
-      for (const r of [...vegaResults, ...ecResults]) {
+      for (const r of vegaResults) {
         if (r.status !== 'fulfilled' || !r.value) continue;
         const { pv, list, ok } = r.value;
         if (Array.isArray(list) && list.length > 0) {
@@ -1163,7 +1097,7 @@ async function handleStream(loader, config, type, id, publicBaseUrl, eclipsiaLoa
   }
 
   return {
-    streams: filterAndFormatStreams([...cachedStreams, ...newlyFetched], config, { signProxyUrl, signTurboUrl, sourceFilter }),
+    streams: filterAndFormatStreams([...cachedStreams, ...newlyFetched], config, { signProxyUrl, signTurboUrl }),
   };
 }
 
