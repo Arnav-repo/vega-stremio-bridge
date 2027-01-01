@@ -2,12 +2,24 @@
 
 const crypto = require('crypto');
 const dns = require('dns').promises;
+const http = require('http');
+const https = require('https');
 const net = require('net');
 const axios = require('axios');
+const NodeCache = require('node-cache');
 const { COMMON_HEADERS } = require('./vegaLoader');
 
 const PROXY_SECRET =
   process.env.PROXY_SECRET || crypto.randomBytes(24).toString('hex');
+
+const dnsCache = new NodeCache({ stdTTL: 60 * 5, checkperiod: 60 }); // 5m DNS SSRF validation cache
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16 });
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16 });
+const proxyHttp = axios.create({
+  httpAgent,
+  httpsAgent,
+  maxRedirects: 5,
+});
 
 function signPayload(payloadB64) {
   return crypto
@@ -76,10 +88,18 @@ async function assertSafePublicUrl(rawUrl) {
     if (isPrivateIp(host)) throw new Error('Blocked private IP');
     return parsed.href;
   }
+  const cachedSafe = dnsCache.get(host);
+  if (cachedSafe === true) return parsed.href;
+  if (cachedSafe === false) throw new Error('Blocked resolved private IP');
+
   const records = await dns.lookup(host, { all: true });
   for (const r of records) {
-    if (isPrivateIp(r.address)) throw new Error('Blocked resolved private IP');
+    if (isPrivateIp(r.address)) {
+      dnsCache.set(host, false, 60);
+      throw new Error('Blocked resolved private IP');
+    }
   }
+  dnsCache.set(host, true);
   return parsed.href;
 }
 
@@ -115,6 +135,19 @@ function registerProxyRoutes(app, getPublicBaseUrl) {
   app.get('/proxy/media', async (req, res) => {
     const decoded = verifyAndDecodePayload(req.query.d, req.query.s);
     if (!decoded) return res.status(403).send('Invalid proxy signature');
+    const ac = new AbortController();
+    let upstreamStream = null;
+    const onClose = () => {
+      if (!res.writableEnded) {
+        ac.abort();
+        if (upstreamStream && typeof upstreamStream.destroy === 'function') {
+          upstreamStream.destroy();
+        }
+      }
+    };
+    req.on('close', onClose);
+    res.on('close', onClose);
+
     try {
       const safeUrl = await assertSafePublicUrl(decoded.u);
       const reqHeaders = {
@@ -123,23 +156,38 @@ function registerProxyRoutes(app, getPublicBaseUrl) {
       };
       if (req.headers.range) reqHeaders.Range = req.headers.range;
 
-      const upstream = await axios.get(safeUrl, {
+      const upstream = await proxyHttp.get(safeUrl, {
         headers: reqHeaders,
         responseType: 'stream',
         timeout: 20000,
-        maxRedirects: 5,
+        signal: ac.signal,
         validateStatus: (s) => s >= 200 && s < 400,
       });
+      upstreamStream = upstream.data;
+
+      if (res.destroyed || ac.signal.aborted) {
+        if (upstreamStream && typeof upstreamStream.destroy === 'function') upstreamStream.destroy();
+        return;
+      }
 
       res.status(upstream.status);
-      for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+      for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control']) {
         if (upstream.headers[h]) res.setHeader(h, upstream.headers[h]);
       }
+      if (!upstream.headers['accept-ranges']) res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Access-Control-Allow-Origin', '*');
-      upstream.data.on('error', () => res.destroy());
-      upstream.data.pipe(res);
+      res.setHeader('Connection', 'keep-alive');
+      upstreamStream.on('error', () => {
+        if (!res.writableEnded) res.destroy();
+      });
+      upstreamStream.pipe(res);
     } catch (err) {
-      res.status(502).send(`Proxy error: ${err.message}`);
+      if (ac.signal.aborted || res.destroyed) return;
+      if (!res.headersSent) {
+        res.status(502).send(`Proxy error: ${err.message}`);
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
     }
   });
 
@@ -148,19 +196,21 @@ function registerProxyRoutes(app, getPublicBaseUrl) {
     if (!decoded) return res.status(403).send('Invalid proxy signature');
     try {
       const safeUrl = await assertSafePublicUrl(decoded.u);
-      const upstream = await axios.get(safeUrl, {
+      const upstream = await proxyHttp.get(safeUrl, {
         headers: { ...COMMON_HEADERS, ...(decoded.h || {}) },
         responseType: 'text',
         timeout: 15000,
-        maxRedirects: 5,
       });
       const baseUrl = getPublicBaseUrl(req);
       const rewritten = rewriteHlsPlaylist(String(upstream.data), safeUrl, decoded.h || {}, baseUrl);
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
       res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'no-store');
       res.send(rewritten);
     } catch (err) {
-      res.status(502).send(`HLS proxy error: ${err.message}`);
+      if (!res.headersSent) {
+        res.status(502).send(`HLS proxy error: ${err.message}`);
+      }
     }
   });
 }

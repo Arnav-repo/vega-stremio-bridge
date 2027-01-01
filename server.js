@@ -28,6 +28,7 @@ const PUBLIC_URL = (process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT_MAX = Math.max(20, parseInt(process.env.RATE_LIMIT_MAX || '120', 10) || 120);
 const RATE_LIMIT_STREAM_MAX = Math.max(10, parseInt(process.env.RATE_LIMIT_STREAM_MAX || '30', 10) || 30);
+const RATE_LIMIT_PROXY_MAX = Math.max(120, parseInt(process.env.RATE_LIMIT_PROXY_MAX || '600', 10) || 600);
 
 const app = express();
 app.set('trust proxy', true);
@@ -48,9 +49,10 @@ app.use((req, res, next) => {
   if (RATE_SKIP_RE.test(req.path)) return next();
   const rawIp = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || 'unknown');
   const ip = rawIp.split(',')[0].trim();
-  const isHeavy = req.path.includes('/stream/') || req.path === '/api/sync';
-  const bucketKey = `${isHeavy ? 'h' : 'g'}:${ip}`;
-  const limit = isHeavy ? RATE_LIMIT_STREAM_MAX : RATE_LIMIT_MAX;
+  const isProxy = req.path.startsWith('/proxy/');
+  const isHeavy = !isProxy && (req.path.includes('/stream/') || req.path === '/api/sync');
+  const bucketKey = `${isProxy ? 'p' : isHeavy ? 'h' : 'g'}:${ip}`;
+  const limit = isProxy ? RATE_LIMIT_PROXY_MAX : isHeavy ? RATE_LIMIT_STREAM_MAX : RATE_LIMIT_MAX;
   const now = Date.now();
   let bucket = rateBuckets.get(bucketKey);
   if (!bucket || now >= bucket.resetAt) {
