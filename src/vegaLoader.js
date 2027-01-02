@@ -1,6 +1,7 @@
 'use strict';
 
 const vm = require('vm');
+const { AsyncLocalStorage } = require('async_hooks');
 const crypto = require('crypto');
 const urlMod = require('url');
 const querystring = require('querystring');
@@ -13,6 +14,7 @@ const DEFAULT_BRANCH = process.env.VEGA_BRANCH || 'main';
 const REFRESH_INTERVAL_MS = parseInt(process.env.VEGA_REFRESH_MS || '', 10) || 4 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = parseInt(process.env.VEGA_HTTP_TIMEOUT_MS || '', 10) || 12000;
 const FLARESOLVERR_URL = (process.env.FLARESOLVERR_URL || '').trim().replace(/\/+$/, '');
+const requestSignalStore = new AsyncLocalStorage();
 
 const COMMON_HEADERS = {
   'User-Agent':
@@ -84,6 +86,13 @@ class VegaLoader {
       timeout: REQUEST_TIMEOUT_MS,
       maxRedirects: 5,
       headers: { ...COMMON_HEADERS },
+    });
+    this.http.interceptors.request.use((cfg) => {
+      const activeSignal = requestSignalStore.getStore();
+      if (activeSignal && !cfg.signal) {
+        cfg.signal = activeSignal;
+      }
+      return cfg;
     });
   }
 
@@ -283,7 +292,14 @@ class VegaLoader {
       clearTimeout,
       setInterval,
       clearInterval,
-      fetch: (...args) => globalThis.fetch(...args),
+      fetch: (input, init) => {
+        const activeSignal = requestSignalStore.getStore();
+        const hasSignal = Boolean((init && init.signal) || (input && typeof input === 'object' && input.signal));
+        if (activeSignal && !hasSignal) {
+          return globalThis.fetch(input, { ...(init || {}), signal: activeSignal });
+        }
+        return globalThis.fetch(input, init);
+      },
       providerGlobal: this.sharedGlobal,
     };
     sandbox.globalThis = sandbox;
@@ -371,7 +387,9 @@ class VegaLoader {
     let timer = null;
     try {
       return await Promise.race([
-        Promise.resolve().then(() => fn(controller.signal)),
+        requestSignalStore.run(controller.signal, () =>
+          Promise.resolve().then(() => fn(controller.signal))
+        ),
         new Promise((_, reject) => {
           timer = setTimeout(() => {
             controller.abort();

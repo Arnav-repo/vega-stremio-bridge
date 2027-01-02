@@ -982,7 +982,8 @@ async function handleStream(loader, config, type, id, publicBaseUrl) {
           raw = collected.streams || [];
         }
       }
-      const enriched = await enrichStreamsWithProbe(raw);
+      const httpRaw = raw.filter((s) => s && /^https?:\/\//i.test(String(s.link || '')));
+      const enriched = await enrichStreamsWithProbe(httpRaw);
       const formatted = filterAndFormatStreams(enriched, config, { signProxyUrl, signTurboUrl });
       loader.recordHealth(providerValue, true, Date.now() - start);
       return { streams: formatted };
