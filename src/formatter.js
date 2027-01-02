@@ -290,6 +290,7 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
   // Format into Stremio Stream objects
   return streams.map((s) => {
     const qualityLabel = s.quality === 'unknown' ? 'HD' : s.quality.toUpperCase();
+    const qualityShort = s.quality === 'unknown' ? 'HD' : s.quality.toLowerCase();
     const statusTag =
       s.probeState === 'blocked'
         ? (s.probeStatus ? `⚠️ HTTP ${s.probeStatus}` : '⚠️ May be blocked')
@@ -297,6 +298,105 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
           ? '⚠️ Dead'
           : '';
     const speedTag = s.probeState === 'ok' ? formatSpeed(s.speedKbPs, s.quality) : '';
+
+    // Exact bitrate-style speed (~5.5 Mbps) when Termux probe measured throughput
+    const speedMbps = (() => {
+      if (s.probeState !== 'ok') return '';
+      const kb = Number(s.speedKbPs) || 0;
+      if (kb <= 0) return '';
+      const mbps = (kb * 8) / 1024;
+      const prefix = kb < getSlowSpeedThresholdKbPs(s.quality) ? '🐢 ' : '';
+      return `${prefix}~${mbps >= 10 ? mbps.toFixed(0) : mbps.toFixed(1)} Mbps`;
+    })();
+
+    const rawSpecSource = [
+      s.filename,
+      s.titleHint,
+      s.quality,
+      s.tag,
+      ...(Array.isArray(s.tags) ? s.tags : []),
+      s.server,
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const detectContainer = () => {
+      const fn = String(s.filename || '');
+      const linkPath = String(s.link || '').split(/[?#]/)[0];
+      const extMatch = (fn || linkPath).match(/\.(mkv|mp4|webm|avi|mov|m4v|ts|m3u8)$/i);
+      if (extMatch) {
+        const ext = extMatch[1].toUpperCase();
+        return ext === 'M3U8' ? 'HLS' : ext;
+      }
+      const t = String(s.type || '').toLowerCase();
+      if (t.includes('m3u8') || t.includes('hls')) return 'HLS';
+      if (t === 'mkv' || t === 'mp4' || t === 'webm' || t === 'avi') return t.toUpperCase();
+      return '';
+    };
+
+    const detectSourceType = () => {
+      if (/(?:^|[\s._\-(\[{])(blu[\s._-]*ray|bdrip|brrip)(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) return 'BluRay';
+      if (/(?:^|[\s._\-(\[{])web[\s._-]*dl(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) return 'WEB-DL';
+      if (/(?:^|[\s._\-(\[{])webrip(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) return 'WEBRip';
+      if (/(?:^|[\s._\-(\[{])hdrip(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) return 'HDRip';
+      if (/(?:^|[\s._\-(\[{])dvdrip(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) return 'DVDRip';
+      if (/(?:^|[\s._\-(\[{])hdtv(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) return 'HDTV';
+      if (s.isCam) return 'CAM';
+      return '';
+    };
+
+    const detectBitDepth = () => {
+      if (/(?:^|[\s._\-(\[{])10[\s._-]*bit(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) return '10Bit';
+      if (/(?:^|[\s._\-(\[{])8[\s._-]*bit(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) return '8Bit';
+      return '';
+    };
+
+    const detectCodec = () => {
+      if (/(?:^|[\s._\-(\[{])(hevc|x265|h\.?265)(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) return 'HEVC';
+      if (/(?:^|[\s._\-(\[{])av1(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) return 'AV1';
+      if (/(?:^|[\s._\-(\[{])(x264|h\.?264|avc)(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) return 'x264';
+      return '';
+    };
+
+    const detectHdr = () => {
+      const out = [];
+      if (/(?:^|[\s._\-(\[{])(dolby[\s._-]*vision|dovi|dv)(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('DV');
+      if (/(?:^|[\s._\-(\[{])hdr10\+(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('HDR10+');
+      else if (/(?:^|[\s._\-(\[{])(hdr10|hdr)(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('HDR');
+      return out;
+    };
+
+    const detectAudio = () => {
+      const out = [];
+      if (/(?:^|[\s._\-(\[{])atmos(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('Atmos');
+      if (/(?:^|[\s._\-(\[{])(ddp|dd\+|e[\s._-]?ac3)[\s._-]*7\.1(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('DDP 7.1');
+      else if (/(?:^|[\s._\-(\[{])(ddp|dd\+|e[\s._-]?ac3)[\s._-]*5\.1(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('DDP 5.1');
+      else if (/(?:^|[\s._\-(\[{])(ddp|dd\+|e[\s._-]?ac3)[\s._-]*2\.0(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('DDP 2.0');
+      else if (/(?:^|[\s._\-(\[{])(ddp|dd\+|e[\s._-]?ac3)(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('DDP');
+      else if (/(?:^|[\s._\-(\[{])dd[\s._-]*5\.1(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('DD 5.1');
+      else if (/(?:^|[\s._\-(\[{])dd[\s._-]*2\.0(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('DD 2.0');
+      else if (/(?:^|[\s._\-(\[{])dts(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('DTS');
+      else if (/(?:^|[\s._\-(\[{])flac(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('FLAC');
+      else if (/(?:^|[\s._\-(\[{])aac(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('AAC');
+      else if (/(?:^|[\s._\-(\[{])7\.1(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('7.1');
+      else if (/(?:^|[\s._\-(\[{])5\.1(?:$|[\s._\-)\]}])/i.test(rawSpecSource)) out.push('5.1');
+      return out;
+    };
+
+    const specParts = [
+      ...(statusTag ? [statusTag] : []),
+      qualityShort,
+      detectContainer(),
+      detectSourceType(),
+      detectBitDepth(),
+      detectCodec(),
+      ...detectHdr(),
+      ...detectAudio(),
+      speedMbps,
+    ]
+      .filter(Boolean)
+      .filter((v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i);
+
     const tagsList = [
       ...(statusTag ? [statusTag] : []),
       ...(speedTag ? [speedTag] : []),
@@ -309,17 +409,47 @@ function filterAndFormatStreams(rawStreams, config, helpers = {}) {
       .slice(0, 5);
 
     const typeUpper = String(s.type || 'mp4').toUpperCase();
-    const langText = s.langLabels.length > 0 ? `🔊 ${s.langLabels.slice(0, 3).join(' / ')}` : '';
+    const langText = s.langLabels.length > 0 ? `🔊 ${s.langLabels.slice(0, 3).join(' • ')}` : '';
     const sizeText = s.sizeText ? `💾 ${s.sizeText}` : '';
     const tagsText = tagsList.length > 0 ? tagsList.join(' · ') : '';
 
     const providerLabel = s.providerName || s.providerValue || 'Vega';
+    const rawServer = String(s.server || '').trim();
+    const serverShort = rawServer
+      .replace(/\s*\([^)]*\)\s*/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 24);
+    const showServer =
+      serverShort &&
+      serverShort.toLowerCase() !== 'direct' &&
+      serverShort.toLowerCase() !== providerLabel.toLowerCase() &&
+      serverShort.toLowerCase() !== String(s.providerValue || '').toLowerCase();
+    const sourceTag = showServer ? `${providerLabel} • ${serverShort}` : providerLabel;
+    const sourceLine = `🛰 Source: ${sourceTag}`;
+    const specsLine = specParts.length > 0 ? `🎞 ${specParts.join(' • ')}` : '';
+
+    const cleanCardTitle = (() => {
+      const base = String(s.displayTitle || s.titleHint || s.server || 'Stream').trim();
+      const stripped = base
+        .replace(/\b(2160p|1080p|720p|480p|360p|4k|uhd|fhd|hdrip|web[\s._-]*dl|webrip|blu[\s._-]*ray|bdrip|brrip|dvdrip|hdtv|hevc|x265|h[\s._-]?265|x264|h[\s._-]?264|avc|av1|10[\s._-]?bit|8[\s._-]?bit|hdr10\+?|hdr|dolby[\s._-]*vision|dovi|dv|atmos|ddp(?:\s*[257]\s*[.\s]\s*[01])?|dd\+(?:\s*[257]\s*[.\s]\s*[01])?|e[\s._-]?ac3|dd\s*[257]\s*[.\s]\s*[01]|dts|flac|aac|esubs?|msubs?|dual[\s._-]*audio|multi[\s._-]*audio|hindi|english|tamil|telugu|malayalam|kannada|bengali|punjabi)\b.*$/i, '')
+        .replace(/[\s._\-()\[\]]+$/, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      return stripped.length >= 3 ? stripped : base;
+    })();
 
     const vars = {
       provider: providerLabel,
       quality: qualityLabel,
+      qualityShort,
       server: s.server || 'Direct',
+      serverShort: showServer ? serverShort : '',
+      sourceTag,
+      sourceLine,
+      specsLine,
       title: s.displayTitle || s.titleHint || s.server || 'Stream',
+      cleanTitle: cleanCardTitle,
       type: s.type || 'mp4',
       typeUpper,
       size: s.sizeText || '',

@@ -500,19 +500,25 @@
     const preset = state.presets[profile.formatterPreset] || state.presets.modern;
     if (!preset) return;
     const sample = {
-      provider: 'VMovies',
+      provider: '4khdHub',
       quality: '1080P',
-      server: 'HubCloud Direct',
-      title: 'Inception (2010) Dual Audio WEB-DL',
-      type: 'mp4',
-      typeUpper: 'MP4',
-      size: '2.45 GB',
-      sizeLine: '💾 2.45 GB',
-      sizeSep: ' · 2.45 GB',
-      langLine: '🔊 Hindi / English',
-      langSep: ' · 🔊 Hindi / English',
-      tags: 'x264 · Fast',
-      tagsLine: '🏷 x264 · Fast',
+      qualityShort: '1080p',
+      server: 'TBOX',
+      serverShort: 'TBOX',
+      sourceTag: '4khdHub • TBOX',
+      sourceLine: '🛰 Source: 4khdHub • TBOX',
+      specsLine: '🎞 1080p • MKV • BluRay • 10Bit • HEVC • DDP 5.1 • ~5.5 Mbps',
+      title: 'Harry Potter and the Prisoner of Azkaban (2004)',
+      cleanTitle: 'Harry Potter and the Prisoner of Azkaban (2004)',
+      type: 'mkv',
+      typeUpper: 'MKV',
+      size: '5.43 GB',
+      sizeLine: '💾 5.43 GB',
+      sizeSep: ' · 5.43 GB',
+      langLine: '🔊 Hindi • English',
+      langSep: ' · 🔊 Hindi • English',
+      tags: 'HEVC · BluRay · 10Bit',
+      tagsLine: '🏷 HEVC · BluRay · 10Bit',
     };
     const fill = (tpl) =>
       tpl

@@ -21,9 +21,9 @@ const FORMATTER_PRESETS = {
   modern: {
     id: 'modern',
     label: 'Vega Modern',
-    description: 'Clean badges with quality, provider, server & tags',
-    nameTemplate: '⚡ {provider} · {quality}',
-    descTemplate: '{title}\n📦 {server}{sizeSep}{langSep}\n{tagsLine}',
+    description: 'Clean card layout with specs, bitrate, source & size',
+    nameTemplate: '⚡ Vega 🧊 {qualityShort} • {sourceTag}',
+    descTemplate: '🍿 {cleanTitle}\n{specsLine}\n{langLine}\n{sourceLine}\n{sizeLine}',
   },
   minimal: {
     id: 'minimal',
